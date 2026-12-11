@@ -1,42 +1,62 @@
 [
   {
-    "trace_id": "trace-1",
+    "trace_id": "_system",
+    "trace_seq": 1,
+    "chain_id": "segment-001",
     "event_seq": 1,
-    "event_type": "request_received",
-    "event_time": "2026-01-22T10:00:01Z",
+    "event_type": "chain_start",
+    "event_time": "2026-01-22T10:00:00Z",
     "prev_hash": "GENESIS",
-    "hash": "52d47b1108b59b6ec9e1d9e0f5ab5837091ea4c465fad93ebb3bcda28596fd6a"
+    "hash": "a7cc084efddd50596a01ddbd45eec6e26f8a99e5e94039c7e797d97094494a73"
   },
   {
     "trace_id": "trace-1",
+    "trace_seq": 1,
+    "chain_id": "segment-001",
     "event_seq": 2,
+    "event_type": "request_received",
+    "event_time": "2026-01-22T10:00:01Z",
+    "prev_hash": "a7cc084efddd50596a01ddbd45eec6e26f8a99e5e94039c7e797d97094494a73",
+    "hash": "c126c7c5286cbe35a8d632c751e5d66925b37b096e18b6871a9edc4d6dee26db"
+  },
+  {
+    "trace_id": "trace-1",
+    "trace_seq": 2,
+    "chain_id": "segment-001",
+    "event_seq": 3,
     "event_type": "server_forwarded",
     "event_time": "2026-01-22T10:00:02Z",
-    "prev_hash": "52d47b1108b59b6ec9e1d9e0f5ab5837091ea4c465fad93ebb3bcda28596fd6a",
-    "hash": "b3fbaae504fa8a3d625859209a344b378d623ec4f4e1ca836bd54984a4b90a90"
+    "prev_hash": "c126c7c5286cbe35a8d632c751e5d66925b37b096e18b6871a9edc4d6dee26db",
+    "hash": "b25298873f480191a6faec69ae8ae61e9bfef51163e0937ffc57de3836d0cbce"
   },
   {
     "trace_id": "_system",
+    "trace_seq": 2,
+    "chain_id": "segment-002",
     "event_seq": 1,
     "event_type": "chain_start",
     "event_time": "2026-01-22T11:00:00Z",
-    "prev_hash": "b3fbaae504fa8a3d625859209a344b378d623ec4f4e1ca836bd54984a4b90a90",
-    "hash": "22d6d82b8797045be50cab0f612b952b9b3b1183ea1b095676c1b99dc67cbe1f"
+    "prev_hash": "b25298873f480191a6faec69ae8ae61e9bfef51163e0937ffc57de3836d0cbce",
+    "hash": "d2b0ec7f02370d760b270a79f0e45054f3a617d419e1a6793299191c9f8990f0"
   },
   {
     "trace_id": "trace-2",
+    "trace_seq": 1,
+    "chain_id": "segment-002",
     "event_seq": 2,
     "event_type": "request_received",
     "event_time": "2026-01-22T11:00:01Z",
-    "prev_hash": "22d6d82b8797045be50cab0f612b952b9b3b1183ea1b095676c1b99dc67cbe1f",
-    "hash": "f6a43390d0b68ba73ca20213dd7bd0a89425d4bb7850e5d0d184a312475637ff"
+    "prev_hash": "d2b0ec7f02370d760b270a79f0e45054f3a617d419e1a6793299191c9f8990f0",
+    "hash": "88d1fdcab799257314cf5d4d55fc2ef12c17c6e197807f768b3c851796adfd91"
   },
   {
     "trace_id": "trace-2",
+    "trace_seq": 2,
+    "chain_id": "segment-002",
     "event_seq": 3,
     "event_type": "response_sent",
     "event_time": "2026-01-22T11:00:02Z",
-    "prev_hash": "f6a43390d0b68ba73ca20213dd7bd0a89425d4bb7850e5d0d184a312475637ff",
-    "hash": "4cc23d4b641ec42f9e0725e50bb5a6f374fee26128e59d6ae3bcc100a76ae3a2"
+    "prev_hash": "88d1fdcab799257314cf5d4d55fc2ef12c17c6e197807f768b3c851796adfd91",
+    "hash": "e32b58cacea46972293d48882fbe15e68ec6296b0789edab4a0461ad67a2b683"
   }
 ]

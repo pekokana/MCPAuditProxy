@@ -7,7 +7,7 @@
 ### 日本語
 
 本ドキュメントは、MCP Audit Proxy が生成する監査ログが  
-**なぜ改ざん不能であり、なぜ否認できないのか** を  
+**なぜ改ざんを検知でき、なぜ否認しにくいのか** を  
 技術的に説明することを目的とします。
 
 これは実装仕様書ではなく、  
@@ -68,7 +68,7 @@ hash = H(event_payload + previous_hash)
 
 * 過去のイベントを変更すると、以降すべてが破綻する
 * イベントの順序が保証される
-* 一部だけの削除が不可能になる
+* 一部だけの削除を検知できる
 
 
 ### English
@@ -119,17 +119,24 @@ In MCP Audit Proxy:
 
 ### 日本語
 
-各監査イベントのハッシュは、以下の **最小構成要素** から計算されます。
+各監査イベントのハッシュは、以下の **固定7項目** を正規化したうえで計算されます。
 
-* trace_id  
-* event_seq  
-* event_type  
-* event_time  
-* prev_hash  
+* trace_id
+* trace_seq
+* chain_id
+* event_seq
+* event_type
+* event_time
+* prev_hash
+
+`hash` フィールド自身は計算対象から除外します。metadata等の任意フィールドも計算対象に含めません。これにより、将来フィールドを追加しても、既存チェーンの検証結果は変わりません。
 
 この設計により、以下が保証されます。
 
-* イベントの順序性（event_seq）
+* リクエストの識別（trace_id）
+* リクエスト内の順序性（trace_seq）
+* セグメントの識別（chain_id）
+* セグメント内の順序性（event_seq）
 * イベント種別の否認防止（event_type）
 * 時系列の整合性（event_time）
 * 過去改ざんの検知（prev_hash）
@@ -142,17 +149,24 @@ payload の実体や識別子（event_id / request_id）は
 
 ### English
 
-Each audit event hash is calculated from the following minimal elements:
+Each audit event hash is calculated from a fixed set of seven canonicalized fields:
 
-* trace_id  
-* event_seq  
-* event_type  
-* event_time  
-* prev_hash  
+* trace_id
+* trace_seq
+* chain_id
+* event_seq
+* event_type
+* event_time
+* prev_hash
+
+The `hash` field itself is excluded from the calculation. Optional fields such as metadata are also excluded, so adding new fields in the future does not invalidate existing chains.
 
 This design guarantees:
 
-* Event ordering (event_seq)
+* Request identity (trace_id)
+* Request-local ordering (trace_seq)
+* Segment identity (chain_id)
+* Segment-local ordering (event_seq)
 * Non-repudiation of event semantics (event_type)
 * Temporal consistency (event_time)
 * Tamper detection of historical records (prev_hash)
@@ -166,27 +180,35 @@ to avoid personal data exposure and implementation coupling.
 
 ### 日本語
 
-Proxy 再起動時には：
+Proxy の初回起動および再起動時には、新しいチェーンセグメントを開始します。
 
-* 新しいチェーンを開始
-* `chain_id` を更新
-* 直前チェーンの最終ハッシュを **chain_anchor** として保存
+* 各セグメントは必ず `chain_start` イベントから開始し、`event_seq` は1とします
+* 各セグメントには一意の `chain_id` を割り当てます（再利用しません）
+* セグメント間の接続には `prev_hash` を使用します。初回セグメントでは `chain_start.prev_hash` を `GENESIS` とし、2番目以降では直前セグメントの最終イベントのハッシュ値を設定します。独立した `chain_anchor` フィールドは設けません
+* セグメント境界は `event_type = chain_start` によって判定します。`event_seq` が1に戻ったことだけでは新しいセグメントとは判断しません
+* 再起動後に新しく受け付けたリクエストには、新しい `trace_id` を発行します。システムイベントの `trace_seq`（`_system`）のみセグメントをまたいで継続します
 
 これにより：
 
 * 再起動は明確に検知可能
-* 過去チェーンとの連続性は証明可能
+* 過去チェーンとの連続性は検証可能
+
+なお、ハッシュチェーン単独では、ログ全体の再生成や末尾イベントの削除を必ずしも検知できません。より強い保証には第7章の外部アンカーが必要です。
 
 
 ### English
 
-On proxy restart:
+On initial startup and every restart, a new chain segment is started:
 
-* A new chain is started
-* A new `chain_id` is issued
-* The last hash of the previous chain is stored as a `chain_anchor`
+* Each segment begins with a mandatory `chain_start` event with `event_seq = 1`
+* Each segment is assigned a unique `chain_id`, which is never reused
+* The `prev_hash` field maintains continuity between segments: `GENESIS` for the first segment, and the previous segment's final hash thereafter. No separate `chain_anchor` field is introduced
+* Segment boundaries are identified by `chain_start` events, not by sequence resets alone
+* Requests accepted after a restart receive a new `trace_id`. Only the `_system` trace_seq continues across segments
 
 This makes restarts explicit and verifiable.
+
+Hash chaining alone does not guarantee detection of full log rewriting or truncation; stronger guarantees require the external anchoring described in Chapter 7.
 
 
 ### 6.1. 再起動時のチェーン継続性(Restart and Chain Continuity)
@@ -213,7 +235,7 @@ Proxy の再起動は、監査上の重要イベントです。
 
 > 「サーバが停止していた間に、ログが削除・改ざんされたのではないか？」
 
-MCP Audit Proxy は、この疑念を **技術的に否定できる設計**を採用します。
+MCP Audit Proxy は、この疑念に対して **再起動前後の記録連続性を検証できる設計**を採用します。
 
 #### チェーン分割モデル（Chain Segment Model）
 
@@ -224,24 +246,25 @@ MCP Audit Proxy は、この疑念を **技術的に否定できる設計**を�
 
 * 再起動は必ず検知可能
 * 過去ログとの連続性は暗号学的に証明可能
-* 再起動中の隠蔽は不可能
+* 再起動前後の記録の連続性を検証可能
 
 
 #### 起動時イベント（必須）
 
 ```json
 {
+  "trace_id": "_system",
+  "trace_seq": 2,
+  "chain_id": "segment-002",
+  "event_seq": 1,
   "event_type": "chain_start",
-  "boot_id": "boot-2026-01-22T09:00",
-  "prev_chain_tail_hash": "hash_of_previous_run"
+  "event_time": "2026-01-22T11:00:00Z",
+  "prev_hash": "hash_of_previous_segment_tail",
+  "hash": "sha256_of_this_event"
 }
 ```
 
-初回起動のみ：
-
-```json
-"prev_chain_tail_hash": "GENESIS"
-```
+初回起動のみ `prev_hash` は `"GENESIS"`、`trace_seq` は1とします。再起動時は、前セグメントの最終ハッシュ・前回使用した `chain_id`・`_system` の最終 `trace_seq` を監査ログ末尾から復元して引き継ぎます。
 
 #### 再起動後のチェーン構造
 
@@ -284,7 +307,7 @@ This ensures:
 
 * Restarts are explicitly visible
 * Historical continuity is cryptographically provable
-* Concealment during downtime is infeasible
+* Continuity across restarts is verifiable
 
 
 

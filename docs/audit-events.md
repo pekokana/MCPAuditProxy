@@ -81,15 +81,29 @@ and produces up to **five audit events**.
 
 ### Standard Audit Events
 
-| event_seq | event_type               | 日本語の意味    | English Meaning         |
-| --------- | ------------------------ | --------- | ----------------------- |
-| 1         | request_received         | 要求を受信した   | Request received        |
-| 2         | server_forwarded         | 外部MCPへ転送  | Forwarded to MCP server |
-| 3         | server_response_received | 応答を受信     | Response received       |
-| 4         | response_sent            | クライアントへ返却 | Response sent           |
-| 5         | error                    | 処理失敗      | Error occurred          |
+1つのMCPリクエストに関連する監査イベントは、同一の `trace_id` によって関連付けられます。
+
+`trace_seq` は同一リクエスト内でのイベント発生順序を示します。一方、`event_seq` はハッシュチェーンセグメント内のグローバルなイベント記録順序を示します。複数のMCPリクエストが並行して処理される場合、異なる `trace_id` のイベントが交互に記録されることがあります（連番の意味論は第9章参照）。
+
+| event_type | 日本語の意味 | English Meaning |
+|---|---|---|
+| request_received | 要求を受信した | Request received |
+| server_forwarded | 外部MCPへ転送 | Forwarded to MCP server |
+| server_response_received | 応答を受信 | Response received |
+| response_sent | クライアントへ返却 | Response sent |
+| error | 処理失敗 | Error occurred |
+| chain_start | チェーンセグメントを開始した | Chain segment started |
 
 ※ `error` は成功時には発生しません。
+※ `chain_start` はMCPリクエストに属するイベントではなく、Proxyの起動・再起動に伴うシステムイベントです（`trace_id` には予約値 `_system` を使用します）。
+
+### English
+
+Audit events belonging to the same MCP request are linked by `trace_id`.
+
+`trace_seq` represents the event order within a request. `event_seq` represents the global recording order within a hash chain segment. Events from different requests may be interleaved (see Chapter 9 for sequence semantics).
+
+The `chain_start` event is a system event that begins a new chain segment; it uses the reserved `trace_id` value `_system`.
 
 
 
@@ -298,14 +312,60 @@ Indicates that processing did not complete successfully.
 
 
 
-## 9. 一文での定義
+## 9. イベント識別子と連番の意味論
+
+### Event Identity and Sequence Semantics
+
+### 日本語
+
+MCP Audit Proxyでは、監査イベントの識別と順序管理を以下の4つのフィールドに分離します。
+
+| フィールド | 責務 |
+|---|---|
+| trace_id | MCPリクエストの識別 |
+| trace_seq | リクエスト内のイベント順序 |
+| chain_id | チェーンセグメントの識別 |
+| event_seq | セグメント内のイベント順序 |
+
+#### trace_id
+
+1つのMCPリクエストに関連する監査イベントを識別します。再起動後に新しく受け付けたリクエストには、新しいtrace_idを発行します（再起動前のtrace_idは引き継ぎません）。
+
+#### trace_seq
+
+同一trace_id内のイベント順序を示します。初回イベントは1とし、同一trace_idのイベントが発生するたびに1増加します。他のtrace_idのイベントが間に挟まっても、連番は独立して管理します。
+
+#### chain_id
+
+チェーンセグメントを識別します。Proxyの初回起動および再起動時には、新しいchain_idを発行します。過去に使用したchain_idは再利用しません。
+
+#### event_seq
+
+チェーンセグメント内のイベント記録順序を示します。chain_startを1とし、同一セグメント内でイベントごとに1増加します。trace_idが変わってもevent_seqは継続します。連番のリセットはchain_startでのみ許容します。
+
+#### システムイベント
+
+chain_startなどのシステムイベントでは、trace_idとして `_system` を使用します。`_system` のtrace_seqはセグメントをまたいで継続します（2回目のchain_startはtrace_seq=2）。
+
+### English
+
+MCP Audit Proxy separates request identity, request-local sequencing, segment identity, and segment-local sequencing.
+
+- trace_id identifies an MCP request. A new trace_id is issued for requests accepted after a restart.
+- trace_seq identifies event order within a trace, starting at 1.
+- chain_id identifies a hash chain segment and is never reused.
+- event_seq identifies event order within a segment, starting at 1 with chain_start. It continues across trace_id changes and resets only at chain_start.
+
+The `_system` trace is reserved for system events. Its trace_seq continues across chain segments.
+
+## 10. 一文での定義
 
 ### One-Sentence Definition
 
 ### 日本語
 
 > 監査イベントとは「後から否定されたら困る瞬間」を
-> 順序付き・改ざん不能に記録したものである。
+> 順序付き・改ざん検知可能に記録したものである。
 
 ### English
 

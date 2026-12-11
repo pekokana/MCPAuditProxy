@@ -1,29 +1,26 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.com/mcp-audit-proxy/schemas/audit-event.schema.json",
-  "title": "MCP Audit Event",
-  "description": "Minimal audit event schema for MCP Audit Proxy with hash-chain support",
-  "type": "object",
-  "required": [
-    "trace_id",
-    "event_seq",
-    "event_type",
-    "event_time",
-    "prev_hash",
-    "hash"
-  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Audit event schema with global hash-chain continuity, chain segment identity, and per-trace sequencing",
   "properties": {
-    "trace_id": {
-      "type": "string",
-      "description": "Unique identifier for a single MCP request / decision"
+    "chain_id": {
+      "description": "Unique identifier of a hash chain segment. A new chain_id is assigned whenever a chain_start event begins a new segment.",
+      "minLength": 1,
+      "type": "string"
     },
     "event_seq": {
-      "type": "integer",
+      "description": "Sequential event number within a chain segment. Each segment starts with chain_start at event_seq 1. Subsequent events increment by 1 regardless of trace_id.",
       "minimum": 1,
-      "description": "Sequence number within a hash chain segment"
+      "type": "integer"
+    },
+    "event_time": {
+      "description": "Timestamp when the event occurred, represented in UTC using ISO-8601.",
+      "format": "date-time",
+      "type": "string"
     },
     "event_type": {
-      "type": "string",
+      "description": "Type of audit event. chain_start marks the beginning of a new chain segment.",
       "enum": [
         "chain_start",
         "request_received",
@@ -32,27 +29,43 @@
         "response_sent",
         "error"
       ],
-      "description": "Type of audit event"
-    },
-    "event_time": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Timestamp when the event occurred (UTC, ISO-8601)"
-    },
-    "prev_hash": {
-      "type": "string",
-      "description": "Hash of the previous audit event in the chain, or GENESIS for the first event"
+      "type": "string"
     },
     "hash": {
-      "type": "string",
+      "description": "SHA-256 hash calculated from the fixed seven hash input fields (trace_id, trace_seq, chain_id, event_seq, event_type, event_time, prev_hash) after canonicalization. The hash field itself is excluded.",
       "pattern": "^[0-9a-f]{64}$",
-      "description": "SHA-256 hash of the canonicalized event excluding the hash field itself"
+      "type": "string"
     },
     "metadata": {
-      "type": "object",
-      "description": "Optional metadata included in the current canonical hash calculation",
-      "additionalProperties": true
+      "additionalProperties": true,
+      "description": "Optional operational metadata. Not included in the hash calculation.",
+      "type": "object"
+    },
+    "prev_hash": {
+      "description": "Hash of the immediately preceding global audit event. GENESIS is used only for the first chain_start event. For subsequent chain_start events, this field anchors the new segment to the previous segment's final hash.",
+      "type": "string"
+    },
+    "trace_id": {
+      "description": "Identifier linking audit events belonging to the same MCP request or decision. The reserved value _system identifies system events.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "trace_seq": {
+      "description": "Sequential event number within a trace_id, starting at 1 and incrementing for each occurrence of that trace_id. The _system sequence continues across chain segments.",
+      "minimum": 1,
+      "type": "integer"
     }
   },
-  "additionalProperties": false
+  "required": [
+    "trace_id",
+    "trace_seq",
+    "chain_id",
+    "event_seq",
+    "event_type",
+    "event_time",
+    "prev_hash",
+    "hash"
+  ],
+  "title": "MCP Audit Event",
+  "type": "object"
 }

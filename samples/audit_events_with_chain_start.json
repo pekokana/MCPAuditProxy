@@ -5,38 +5,43 @@
     "event_type": "request_received",
     "event_time": "2026-01-22T10:00:01Z",
     "prev_hash": "GENESIS",
-    "this_hash": "hash_001"
+    "this_hash": "hash_001",
+    "hash": "ed1f43241fc291487162e86b3f284637742075dce8b13634139fa213f28014e1"
   },
   {
     "trace_id": "trace-1",
     "event_seq": 2,
     "event_type": "server_forwarded",
     "event_time": "2026-01-22T10:00:02Z",
-    "prev_hash": "hash_001",
-    "this_hash": "hash_002"
+    "prev_hash": "ed1f43241fc291487162e86b3f284637742075dce8b13634139fa213f28014e1",
+    "this_hash": "hash_002",
+    "hash": "02b5a73644f199d39e68b4fe725004a6c1117abec8fd30af193b3537dc9438cd"
   },
   {
     "trace_id": "_system",
     "event_seq": 1,
     "event_type": "chain_start",
     "event_time": "2026-01-22T11:00:00Z",
-    "prev_hash": "hash_002",
-    "this_hash": "hash_003"
+    "prev_hash": "02b5a73644f199d39e68b4fe725004a6c1117abec8fd30af193b3537dc9438cd",
+    "this_hash": "hash_003",
+    "hash": "d96688f89960df903bf2be4d09f9e106c860deb62179dd50a04230767252ebf8"
   },
   {
     "trace_id": "trace-2",
     "event_seq": 2,
     "event_type": "request_received",
     "event_time": "2026-01-22T11:00:01Z",
-    "prev_hash": "hash_003",
-    "this_hash": "hash_004"
+    "prev_hash": "d96688f89960df903bf2be4d09f9e106c860deb62179dd50a04230767252ebf8",
+    "this_hash": "hash_004",
+    "hash": "5cd525b15cadd16a7d162d7058dd890c6eee5ec129e6b03ef7f9e63252a0f2f3"
   },
   {
     "trace_id": "trace-2",
     "event_seq": 3,
     "event_type": "response_sent",
     "event_time": "2026-01-22T11:00:02Z",
-    "prev_hash": "hash_004",
-    "this_hash": "hash_005"
+    "prev_hash": "5cd525b15cadd16a7d162d7058dd890c6eee5ec129e6b03ef7f9e63252a0f2f3",
+    "this_hash": "hash_005",
+    "hash": "a51176bc238d58347c893048142475c5d39c9e92dd7e8a8ce6157749b3005b41"
   }
 ]

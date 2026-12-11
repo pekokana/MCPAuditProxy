@@ -10,7 +10,7 @@
     "event_type",
     "event_time",
     "prev_hash",
-    "this_hash"
+    "hash"
   ],
   "properties": {
     "trace_id": {
@@ -20,7 +20,7 @@
     "event_seq": {
       "type": "integer",
       "minimum": 1,
-      "description": "Strict sequence number within a trace_id"
+      "description": "Sequence number within a hash chain segment"
     },
     "event_type": {
       "type": "string",
@@ -41,15 +41,16 @@
     },
     "prev_hash": {
       "type": "string",
-      "description": "Hash of the previous audit event in the chain"
+      "description": "Hash of the previous audit event in the chain, or GENESIS for the first event"
     },
-    "this_hash": {
+    "hash": {
       "type": "string",
-      "description": "Hash of this event, computed over canonicalized event content"
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 hash of the canonicalized event excluding the hash field itself"
     },
     "metadata": {
       "type": "object",
-      "description": "Optional non-hashed metadata for operational use",
+      "description": "Optional metadata included in the current canonical hash calculation",
       "additionalProperties": true
     }
   },

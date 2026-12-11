@@ -5,6 +5,11 @@ from mcp_audit_proxy.hashchain.verifier import (
     HashChainVerificationError,
 )
 
+import json
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+
 
 def test_sample_chain_valid(sample_events):
     """正常系：保存済みサンプルJSONをそのまま検証する。"""
@@ -49,3 +54,26 @@ def test_sample_event_tampering(sample_events):
         match="Hash mismatch",
     ):
         verify_hash_chain(sample_events)
+
+
+def test_sample_events_match_schema(sample_events):
+    """保存済み監査イベントがJSON Schemaに適合する。"""
+
+    schema_path = (
+        Path(__file__).resolve().parents[2]
+        / "schemas"
+        / "audit-event.schema.json"
+    )
+
+    with schema_path.open("r", encoding="utf-8") as f:
+        schema = json.load(f)
+
+    Draft202012Validator.check_schema(schema)
+
+    validator = Draft202012Validator(
+        schema,
+        format_checker=FormatChecker(),
+    )
+
+    for event in sample_events:
+        validator.validate(event)

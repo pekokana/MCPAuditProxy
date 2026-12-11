@@ -5,43 +5,38 @@
     "event_type": "request_received",
     "event_time": "2026-01-22T10:00:01Z",
     "prev_hash": "GENESIS",
-    "this_hash": "hash_001",
-    "hash": "ed1f43241fc291487162e86b3f284637742075dce8b13634139fa213f28014e1"
+    "hash": "52d47b1108b59b6ec9e1d9e0f5ab5837091ea4c465fad93ebb3bcda28596fd6a"
   },
   {
     "trace_id": "trace-1",
     "event_seq": 2,
     "event_type": "server_forwarded",
     "event_time": "2026-01-22T10:00:02Z",
-    "prev_hash": "ed1f43241fc291487162e86b3f284637742075dce8b13634139fa213f28014e1",
-    "this_hash": "hash_002",
-    "hash": "02b5a73644f199d39e68b4fe725004a6c1117abec8fd30af193b3537dc9438cd"
+    "prev_hash": "52d47b1108b59b6ec9e1d9e0f5ab5837091ea4c465fad93ebb3bcda28596fd6a",
+    "hash": "b3fbaae504fa8a3d625859209a344b378d623ec4f4e1ca836bd54984a4b90a90"
   },
   {
     "trace_id": "_system",
     "event_seq": 1,
     "event_type": "chain_start",
     "event_time": "2026-01-22T11:00:00Z",
-    "prev_hash": "02b5a73644f199d39e68b4fe725004a6c1117abec8fd30af193b3537dc9438cd",
-    "this_hash": "hash_003",
-    "hash": "d96688f89960df903bf2be4d09f9e106c860deb62179dd50a04230767252ebf8"
+    "prev_hash": "b3fbaae504fa8a3d625859209a344b378d623ec4f4e1ca836bd54984a4b90a90",
+    "hash": "22d6d82b8797045be50cab0f612b952b9b3b1183ea1b095676c1b99dc67cbe1f"
   },
   {
     "trace_id": "trace-2",
     "event_seq": 2,
     "event_type": "request_received",
     "event_time": "2026-01-22T11:00:01Z",
-    "prev_hash": "d96688f89960df903bf2be4d09f9e106c860deb62179dd50a04230767252ebf8",
-    "this_hash": "hash_004",
-    "hash": "5cd525b15cadd16a7d162d7058dd890c6eee5ec129e6b03ef7f9e63252a0f2f3"
+    "prev_hash": "22d6d82b8797045be50cab0f612b952b9b3b1183ea1b095676c1b99dc67cbe1f",
+    "hash": "f6a43390d0b68ba73ca20213dd7bd0a89425d4bb7850e5d0d184a312475637ff"
   },
   {
     "trace_id": "trace-2",
     "event_seq": 3,
     "event_type": "response_sent",
     "event_time": "2026-01-22T11:00:02Z",
-    "prev_hash": "5cd525b15cadd16a7d162d7058dd890c6eee5ec129e6b03ef7f9e63252a0f2f3",
-    "this_hash": "hash_005",
-    "hash": "a51176bc238d58347c893048142475c5d39c9e92dd7e8a8ce6157749b3005b41"
+    "prev_hash": "f6a43390d0b68ba73ca20213dd7bd0a89425d4bb7850e5d0d184a312475637ff",
+    "hash": "4cc23d4b641ec42f9e0725e50bb5a6f374fee26128e59d6ae3bcc100a76ae3a2"
   }
 ]

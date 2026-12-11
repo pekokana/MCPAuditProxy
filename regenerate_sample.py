@@ -15,11 +15,18 @@ def main():
     prev_hash = "GENESIS"
 
     for event in events:
+        # 旧仕様のフィールドを削除
+        event.pop("this_hash", None)
+
+        # 直前イベントのハッシュを設定
         event["prev_hash"] = prev_hash
+
+        # 新仕様のハッシュを生成
         event["hash"] = compute_event_hash(event)
+
         prev_hash = event["hash"]
 
-    # 保存前に検証
+    # 保存前にチェーンを検証
     verify_hash_chain(events)
 
     with SAMPLE_PATH.open("w", encoding="utf-8") as f:

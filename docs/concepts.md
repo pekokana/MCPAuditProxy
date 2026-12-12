@@ -3,6 +3,34 @@
 
 
 
+## 0. 監査3層モデルと本リポジトリの位置づけ(Three-Layer Audit Model)
+
+### 日本語
+
+MCPサーバーの監査は、目的の異なる3つの層で構成されます。
+
+| 層 | 問い | 手段 |
+|---|---|---|
+| 第1層：入れる前の審査 | このサーバーを本番に入れてよいか | ツール説明・スキーマ・権限・認証方式・ツールポイズニングの兆候・トークン消費量・MCP仕様への適合の検査 |
+| 第2層：入れた後の振る舞い | 実際に安全に振る舞うか | サンドボックスでの正常系・異常系・攻撃シミュレーション |
+| 第3層：記録の正しさ | 記録は後から書き換えられていないか | ハッシュチェーンによる監査証跡の検証 |
+
+本リポジトリ（MCPAuditProxy）は第3層の部品です。第1層の検証ツール本体は別途開発中であり、第2層の動的チェックは未実装です。3層のうち本リポジトリがカバーするのは第3層のみである点を、レポートや説明の際には明示します。
+
+監査の対象外とするもの：
+
+- LLMの回答品質（回答が正しいかどうかは監査の対象ではない）
+- 業務ロジックの正しさ（ツールが業務上正しい結果を返すかは保証しない）
+- ソースコードの静的解析（SAST）
+
+MCP仕様のバージョン差異（旧initialize方式と新server/discover方式の併存）への対応は、第1層の審査基準に関わります。詳細は [spec-versions.md](spec-versions.md) を参照してください。
+
+### English
+
+MCP server auditing consists of three layers: (1) pre-introduction review, (2) sandbox behavior verification, and (3) evidence integrity via a hash chain. This repository implements Layer 3 only. LLM answer quality, business-logic correctness, and SAST are out of scope. Spec-version handling (legacy initialize vs. modern server/discover) belongs to Layer 1 criteria; see [spec-versions.md](spec-versions.md).
+
+---
+
 ## 1. MCP Audit Proxyで何が起きているのか(What Happens Inside MCP Audit Proxy?)
 
 ### 日本語
@@ -117,7 +145,11 @@ We only need **moments where accountability is established**.
 
 MCP Audit Proxy は、
 **後から否定されたら困る事実だけ**を
-**順序付き・改ざん不能**に残します。
+**順序付き・改ざん検知可能**に残します。
+
+改ざんそのものを不可能にするのではなく、
+改ざん・削除・並び替えが行われた場合に
+**検知できる**形で残すことが要点です。
 
 
 ### English
@@ -198,6 +230,11 @@ This ensures:
 **具体的にどのイベントが存在するのか**を定義します。
 
 > [Audit Events Definition](audit-events.md)
+
+MCP仕様のバージョン対応（era分類と採点原則）については、
+次を参照してください。
+
+> [Spec Versions](spec-versions.md)
 
 
 ### English

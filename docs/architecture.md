@@ -119,7 +119,10 @@ MCP Audit Proxy は、論理的に以下のコンポーネントから構成さ�
 
 * **Protocol Adapter**
 
-  * stdio / HTTP などの差異を吸収
+  * STDIO / Streamable HTTP の差異を吸収し、内部イベントへ正規化する
+* **Era Detector**
+
+  * 対象サーバーの仕様リビジョンと era（dual-era / modern-only / legacy-only / unknown）を判定する。詳細は [spec-versions.md](spec-versions.md)
 * **Request Handler**
 
   * Client リクエストの受信と検証
@@ -142,7 +145,10 @@ MCP Audit Proxy is logically composed of the following components:
 
 * **Protocol Adapter**
 
-  * Abstracts stdio / HTTP differences
+  * Abstracts STDIO / Streamable HTTP differences into normalized internal events
+* **Era Detector**
+
+  * Determines the target server's spec revision and era classification (see [spec-versions.md](spec-versions.md))
 * **Request Handler**
 
   * Receives and validates client requests
@@ -173,10 +179,10 @@ sequenceDiagram
     Note over P: Event 1<br/>request_received
 
     P->>S: Forward Request
-    Note over P: Event 2<br/>request_forwarded
+    Note over P: Event 2<br/>server_forwarded
 
     S->>P: JSON-RPC Response
-    Note over P: Event 3<br/>response_received
+    Note over P: Event 3<br/>server_response_received
 
     P->>C: Return Response
     Note over P: Event 4<br/>response_sent
@@ -190,8 +196,8 @@ Proxy 内部では複数の意味的イベントに分解されます。
 代表的な流れは以下です。
 
 1. request_received
-2. request_forwarded
-3. response_received
+2. server_forwarded
+3. server_response_received
 4. response_sent
 
 これらが **監査可能な証拠点**となります。
@@ -202,8 +208,8 @@ Although the client perceives a **single tool invocation**,
 the proxy internally decomposes it into multiple semantic events:
 
 1. request_received
-2. request_forwarded
-3. response_received
+2. server_forwarded
+3. server_response_received
 4. response_sent
 
 These events serve as **auditable evidence points**.
@@ -216,8 +222,11 @@ These events serve as **auditable evidence points**.
 
 MCP Audit Proxy は、**通信方式に依存しない設計**を採用します。
 
-* stdio / HTTP / 将来の Transport はすべて同一の内部イベントに正規化
-* 監査ログは **Transport 非依存**
+* 対応トランスポートは **STDIO**（ローカル起動）と **Streamable HTTP**（リモート／ホスト型）の両方を前提とし、接続層で抽象化する
+* どのトランスポートでも、内部的には同一の監査イベントに正規化される。監査ログは **Transport 非依存**
+* チェック項目は共通部とトランスポート固有部に分ける。STDIO固有：起動コマンドの安全性（任意コマンド実行・引数インジェクション）、環境変数経由のシークレット受け渡し、プロセス権限。HTTP固有：認証方式（OAuth等）・認可スコープ、CORS、セッション管理、レート制限、TLS
+* 旧 HTTP+SSE は 2026-07-28 で非推奨のため、接続対応の優先度は低く置き、移行準備度の評価対象として扱う（[spec-versions.md](spec-versions.md) 第5章）
+* era 判定の手順はトランスポートごとに異なる（stdio は `server/discover` probe → `initialize` fallback、HTTP は modern リクエストの応答で判定）
 
 これにより、**通信手段が変わっても証拠の意味は不変**です。
 
@@ -225,10 +234,16 @@ MCP Audit Proxy は、**通信方式に依存しない設計**を採用します
 
 MCP Audit Proxy uses a **transport-agnostic design**.
 
-* stdio, HTTP, and future transports are normalized into the same internal events
-* Audit logs are **independent of transport**
+* STDIO and Streamable HTTP are both supported through a transport abstraction layer
+* All transports are normalized into the same internal events; audit logs are **independent of transport**
+* Checks are split into common items and transport-specific items (STDIO: launch-command safety, environment secrets; HTTP: auth, CORS, session handling)
+* Legacy HTTP+SSE is treated as a migration-readiness item, not a connection priority
 
 This ensures that **the meaning of evidence remains stable**, regardless of transport changes.
+
+### 補足：検証ツールとの関係（Relation to the Verification Tool）
+
+本アーキテクチャは監査3層モデルの第3層（記録の正しさ）を担います。第1層（入れる前の審査）の検証ツールは、本 Proxy の上流ではなく、対象サーバーへ直接接続して era 判定と静的チェックを行います。検証ツールが生成するレポート自体の証跡（いつ・何を・どの基準で検証したか）は、本 Proxy のハッシュチェーン部品で記録・検証できる形にします。第2層（サンドボックス動的チェック）は未実装であり、本書の構成には含めません。
 
 
 
@@ -272,19 +287,21 @@ When personal data is involved, **only investigation logs retain it under strict
 
 ハッシュチェーンは **監査イベント単位**で構築されます。
 
-* 各イベントは直前イベントのハッシュを含む
-* イベント順序は `event_seq` により保証
+* 各イベントは直前イベントのハッシュ（`prev_hash`）を含む
+* イベント順序は、セグメント内の `event_seq` とリクエスト内の `trace_seq` により保証される。`event_seq` はセグメント連番であり、リセットは `chain_start` でのみ許容される
+* ハッシュ対象は固定7項目（trace_id / trace_seq / chain_id / event_seq / event_type / event_time / prev_hash）であり、metadata 等の任意フィールドは含めない
 
-これにより、**イベントの削除・差し替え・並び替えが検知可能**になります。
+これにより、**イベントの削除・差し替え・並び替え・連番の欠番や重複が検知可能**になります。保証範囲の限界（ログ全体の再生成や末尾削除は外部アンカーなしでは検知できないこと）は [hash-chain.md](hash-chain.md) 第6章・第7章を参照してください。
 
 ### English
 
 The hash chain is built **per audit event**.
 
-* Each event includes the hash of the previous event
-* Ordering is enforced via `event_seq`
+* Each event includes the hash of the previous event (`prev_hash`)
+* Ordering is enforced via per-segment `event_seq` and per-request `trace_seq`; sequence resets are allowed only at `chain_start`
+* The hash input is a fixed set of seven fields; optional fields such as metadata are excluded
 
-This makes **deletion, insertion, or reordering of events detectable**.
+This makes **deletion, insertion, reordering, and sequence gaps or duplicates detectable**.
 
 
 
@@ -292,19 +309,24 @@ This makes **deletion, insertion, or reordering of events detectable**.
 
 ### 日本語
 
-Proxy 再起動時は、**新しいチェーンセグメント**を開始します。
+Proxy の初回起動および再起動時は、**新しいチェーンセグメント**を開始します。
 
-* 起動時に `chain_start` イベントを生成
-* 前回の最終ハッシュを継承
+* 起動時に `chain_start` イベントを生成する（初回起動も含め必須、`event_seq = 1`）
+* 各セグメントには一意の `chain_id` を割り当てる（再利用しない）
+* セグメント間の接続は `prev_hash` で行う。初回は `GENESIS`、以降は直前セグメントの最終ハッシュを継承する。独立した `chain_anchor` フィールドは設けない
+* 再起動後に新しく受け付けたリクエストには新しい `trace_id` を発行する。システムイベント（`_system`）の `trace_seq` のみセグメントをまたいで継続する
+* 再起動時に必要な引き継ぎ情報（前セグメントの最終ハッシュ、前回使用した `chain_id`、`_system` の最終 `trace_seq`）は、監査ログ末尾から復元する
 
-これにより、**再起動を挟んでも論理的には1本のチェーン**として検証可能です。
+これにより、**再起動を挟んでも論理的には1本のチェーン**として検証可能です。詳細は [hash-chain.md](hash-chain.md) 第6章を参照してください。
 
 ### English
 
-On proxy restart, a **new chain segment** is started.
+On initial startup and every restart, a **new chain segment** is started.
 
-* A `chain_start` event is emitted on boot
-* The previous chain’s final hash is inherited
+* A mandatory `chain_start` event is emitted on boot (`event_seq = 1`)
+* Each segment receives a unique `chain_id`, which is never reused
+* Continuity between segments is maintained via `prev_hash` (`GENESIS` for the first segment); no separate `chain_anchor` field is introduced
+* Requests accepted after a restart receive a new `trace_id`; only the `_system` trace_seq continues across segments
 
 This allows the chain to be **logically continuous across restarts**.
 

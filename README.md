@@ -2,217 +2,120 @@
 
 *MCP向け 監査・説明責任プロキシ*
 
+MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証のための監査部品です。
 
-## MCP Audit Proxy とは(What is MCP Audit Proxy?)
+## 位置づけ（Positioning）
 
+MCPサーバーの監査は、次の3層で構成されます。
 
-### 日本語
-MCP Audit Proxy は、Model Context Protocol (MCP) を利用した AI ツール連携において、
-**「誰が・いつ・何を要求し・何が返されたか」** を
-改ざん不能な形で記録するための監査・統制向けプロキシです。
+| 層 | 内容 | 本リポジトリの範囲 |
+|---|---|---|
+| 第1層：入れる前の審査 | ツール説明・スキーマ・権限・認証方式・ツールポイズニングの兆候・トークン消費量・MCP仕様への適合を検査する | 検証ツール本体（別途開発中） |
+| 第2層：入れた後の振る舞い | サンドボックスで正常系・異常系・攻撃シミュレーションを行い、実際の振る舞いを検証する | 未実装 |
+| 第3層：記録の正しさ | ハッシュチェーンにより、監査記録の改ざん・削除・並び替えを検知できる状態にする | **本リポジトリ（MCPAuditProxy）** |
 
-本プロジェクトは以下を目的としています。
+本リポジトリは第3層の部品です。MCP Client と MCP Server の間に配置され、「誰が・いつ・何を要求し・何が返されたか」を、順序付き・改ざん検知可能な監査イベントとして記録します。
 
-- AI と社内データのやり取りを「説明可能」にする
-- 個人情報を保存せずに監査証跡を残す
-- 事後改ざん・否認を技術的に不可能にする
+対象外とするもの：
 
-詳細な設計思想・イベント定義・法務観点は [docs/](/docs) を参照してください。
+- LLMの回答品質の評価
+- 業務ロジックの正しさの保証
+- ソースコードの静的解析（SAST）
 
-### English
+製品コンセプトの正本は CHRONOWEAVE リポジトリの `projects/ip-001-mcp-verification/`（MCPサーバー検証ツール_コンセプト.md）にあります。本リポジトリの docs/ は技術設計（イベント定義、ハッシュチェーン、テスト設計）を担い、コンセプト側の定義（監査3層、対象外、仕様バージョン対応の方針）に整合させています。コンセプトと本リポジトリの記述に食い違いがある場合は、コンセプト側を正とします。
 
-MCP Audit Proxy is a governance-focused proxy for MCP-based AI systems,
-designed to provide **accountability, traceability, and tamper-evident audit logs**
-without storing raw sensitive data.
+### English (summary)
 
-This project aims to:
+MCP Audit Proxy is the evidence-integrity component (Layer 3) of a three-layer MCP server audit model: (1) pre-introduction review, (2) sandbox behavior verification, and (3) tamper-evident audit records via a cryptographic hash chain. This repository implements Layer 3. LLM answer quality, business-logic correctness, and SAST are out of scope.
 
-- Make AI interactions auditable and explainable
-- Prevent repudiation through cryptographic hash chains
-- Support legal and compliance requirements by design
+## なぜ必要か（Why）
 
-For detailed architecture and audit design, see the [docs/](/docs) directory.
-
-
-
-
-## なぜ MCP Audit Proxy が必要なのか(Why MCP Audit Proxy is needed)
-
-
-### 日本語
-
-MCP は柔軟で拡張性の高い AI 連携を可能にしますが、
-以下のような **統制・責任の定義を持っていません**。
+MCP は柔軟で拡張性の高い AI 連携を可能にしますが、統制・責任の定義を持っていません。
 
 * AI が生成したレスポンスの最終責任は誰が持つのか
 * リクエスト／レスポンスが改ざんされていないことをどう証明するのか
 * ログが本当に「嘘をついていない」と言えるのか
 * 監査・法的調査にどう対応するのか
 
-これらが定義されていない限り、
-MCP を **業務システムや規制環境で使うのは難しい**のが現実です。
+これらが定義されていない限り、MCP を業務システムや規制環境で使うのは難しいのが現実です。本プロジェクトは、監査イベントをハッシュチェーンで連結し、過去記録の改ざん・削除・並び替えを検知できる形で残すことで、この問いに答えます。
 
+なお、ハッシュチェーン単独では、ログ全体の再生成や末尾イベントの削除を必ずしも検知できません。より強い保証には外部アンカー（定期署名等）が必要です。保証範囲の詳細は [docs/hash-chain.md](docs/hash-chain.md) を参照してください。
 
-### English
-While MCP enables flexible and extensible AI integrations,
-it does **not define governance or accountability**, such as:
+## MCP仕様バージョンへの対応（Spec Versions）
 
-* Who is responsible for an AI-generated response
-* How request/response integrity can be proven
-* Whether logs can detect tampering
-* How audit or legal investigations can be supported
+MCP仕様は改訂を重ねており、現在は旧方式（initialize によるセッション確立）と新方式（server/discover によるステートレスな接続）が併存する移行期にあります。本プロジェクトの検証設計は、次の原則に基づきます。
 
-Without these guarantees, MCP is difficult to adopt
-in enterprise, compliance, or regulated environments.
+- 対象サーバーと交渉できた仕様リビジョンを検出する（era検出）
+- 主スコアは交渉リビジョンの基準で付ける。旧仕様サーバーを新仕様の基準で減点しない
+- 新仕様への移行ギャップは主スコアと分けて「移行準備度」として示す
 
+対応リビジョンと era 分類（dual-era / modern-only / legacy-only / unknown）の詳細は [docs/spec-versions.md](docs/spec-versions.md) を参照してください。
 
-## 設計目標(Design Goals)
+## 利用シーン（Use Cases）
 
+1. **導入前の受入検査**：MCPサーバーを本番環境に入れる前に、仕様適合・権限・ツール定義の妥当性を検査し、導入可否の判断材料にする
+2. **導入後の証跡検証**：運用中のMCP通信を監査イベントとして記録し、インシデント調査や監査の際に記録の正しさを検証する
+3. **旧仕様から新仕様への切り替え進言**：旧リビジョンで動作するサーバーについて、era分類と移行ギャップの一覧を根拠に、新仕様への切り替えの必要性と移行コストを提示する
 
-### 日本語
-* MCP通信に対する **改ざん検知可能な監査ログ**を提供する
-* AIレスポンスの **最終責任点（Final Responsibility Point）** を明確にする
-* 監査・コンプライアンス・インシデント調査を支援する
-* 個人情報・機密情報の露出を最小化する
-* 既存の MCP クライアント／サーバと互換性を保つ
+## 中核概念：説明責任の境界としての Proxy
 
-
-### English
-* Provide tamper-evident audit logs for MCP interactions
-* Define a clear *final responsibility point* for AI responses
-* Support legal audit, compliance, and incident investigation
-* Minimize exposure of personal or sensitive information
-* Remain compatible with existing MCP clients and servers
-
-
-
-
-## 中核概念：説明責任の境界としての Proxy(Core Concept: Proxy as Accountability Boundary)
-
-### 日本語
-
-この Proxy は単なる中継サーバではありません。
-
-以下を定義する **説明責任の境界** です。
+この Proxy は単なる中継サーバではありません。以下を定義する **説明責任の境界** です。
 
 * MCP リクエストを「正式に受理した」地点
 * MCP レスポンスを「確定させて返却した」地点
 * そのレスポンスに対する責任が成立する地点
 
-Proxy は
-「何が要求され、何が返され、いつ行われたか」
-の **唯一の信頼できる記録点** になります。
+Proxy は「何が要求され、何が返され、いつ行われたか」の信頼できる記録点になります。詳細は [docs/concepts.md](docs/concepts.md) を参照してください。
 
-内部動作や監査イベントの考え方については、
-[Conceptual Overview](docs/concepts.md) を参照してください。
+## イベントベース監査チェーン
 
-### English
-This proxy is not just a network relay.
+各 MCP 通信は、複数の監査イベントとして記録され、暗号学的ハッシュチェーンによって連結されます。
 
-It defines the boundary where:
+| event_type | 意味 |
+|---|---|
+| `chain_start` | チェーンセグメントを開始した（システムイベント） |
+| `request_received` | 要求を受信した |
+| `server_forwarded` | 外部MCPサーバへ転送した |
+| `server_response_received` | 応答を受信した |
+| `response_sent` | クライアントへ返却した（最終責任点） |
+| `error` | 処理が失敗した（失敗時の最終責任点） |
 
-* An MCP request is formally accepted
-* An MCP response is finalized and delivered
-* Responsibility for that response is established
+イベントの識別と順序は、trace_id（リクエスト識別）、trace_seq（リクエスト内順序）、chain_id（セグメント識別）、event_seq（セグメント内順序）の4フィールドで管理します。ハッシュ対象は固定7項目（trace_id / trace_seq / chain_id / event_seq / event_type / event_time / prev_hash）です。詳細は [docs/audit-events.md](docs/audit-events.md) と [docs/hash-chain.md](docs/hash-chain.md) を参照してください。
 
-The proxy becomes the **single source of truth**
-for what was requested, what was answered, and when.
-
-For a conceptual explanation of how MCP Audit Proxy works internally,
-see [Conceptual Overview](docs/concepts.md).
-
-## イベントベース監査チェーン(Event-based Audit Chain)
-
-### 日本語
-各 MCP 通信は、複数の **監査イベント** として記録され、
-それらは **暗号学的ハッシュチェーン** によって連結されます。
-
-代表的なイベント例：
-
-* `request_received`（要求受信）
-* `response_received`（上流サーバ応答受信）
-* `response_sent`（応答送信・最終責任点）
-* `error_occurred`（エラー発生）
-
-過去ログの改ざんは **必ず検知可能** です。
-
-### English
-Each MCP interaction is recorded as a sequence of audit events,
-linked using a cryptographic hash chain.
-
-Typical events include:
-
-* `request_received`
-* `response_received`
-* `response_sent` (final responsibility point)
-* `error_occurred`
-
-Any modification of past events can be detected.
-
-
-## 法務・コンプライアンス観点(Legal & Compliance Perspective)
-
-### 日本語
-本プロジェクトは以下を前提に設計します。
+## 法務・コンプライアンス観点
 
 * 監査人が読める証跡の生成
 * ロールベースアクセス制御（RBAC）
-* 個人情報と監査証跡の分離
+* 個人情報と監査証跡の分離（payload の実体はハッシュ対象に含めない）
 * 削除要求（GDPR / 個人情報保護法）への対応
 
-**「後付けのログ」ではなく、最初から監査前提**です。
+「後付けのログ」ではなく、最初から監査前提の設計です。
 
-### English
-This project explicitly considers:
+## プロジェクト状況（Status）
 
-* Auditor-readable evidence generation
-* Role-based access control (RBAC)
-* Separation of personal data and audit proofs
-* Compliance with deletion requests (GDPR / privacy laws)
+2026-12-11 時点の到達点：
 
-Auditability is treated as a **first-class requirement**,
-not an afterthought.
+* ハッシュチェーン仕様 v2 を確定し、main へマージ済み（セグメント連番、chain_id / trace_seq 必須化、ハッシュ対象の固定7項目）
+* ハッシュチェーンのテスト 32 件が通過（hasher 5 / verifier 23 / サンプル・スキーマ適合 4）。詳細は [docs/hash-chain-testing.md](docs/hash-chain-testing.md)
+* 設計ドキュメント一式（概念、イベント定義、ハッシュチェーン、仕様バージョン対応）
 
+未実装の範囲（検証済みとして扱わないこと）：
 
-## プロジェクト状況(Project Status)
+* 第1層の静的チェックと接続層（検証ツール本体として開発中）
+* 第2層のサンドボックス動的チェック
+* Proxy 本体の通信中継（現状はハッシュチェーン部品と設計が中心）
 
-### 日本語
+## ドキュメント
 
-本リポジトリは現在、以下を中心に進めています。
-
-* 設計ドキュメント
-* JSON Schema 定義
-* アーキテクチャ図
-* 最小構成の PoC 実装
-
-**設計が先、実装は後**です。
-
-### English
-This repository currently focuses on:
-
-* Design documentation
-* JSON Schema definitions
-* Architecture diagrams
-* Minimal proof-of-concept implementation
-
-Implementation follows design, not the other way around.
-
-
-## やらないこと(Non-Goals)
-
-### 日本語
-* MCP サーバの置き換えは目的ではありません
-* AIの品質評価は行いません
-* フル機能のログ基盤（SIEM）を目指しません
-
-
-### English
-* This is not a replacement for MCP servers
-* This does not evaluate AI output quality
-* This is not a full SIEM or logging platform
-
+| ファイル | 内容 |
+|---|---|
+| [docs/concepts.md](docs/concepts.md) | 概念説明：監査3層モデル、監査イベントの考え方 |
+| [docs/spec-versions.md](docs/spec-versions.md) | MCP仕様バージョン対応：era分類、採点原則、切り替え進言 |
+| [docs/architecture.md](docs/architecture.md) | 全体アーキテクチャ、信頼境界、トランスポート |
+| [docs/audit-events.md](docs/audit-events.md) | 監査イベント定義と連番の意味論 |
+| [docs/hash-chain.md](docs/hash-chain.md) | ハッシュチェーン設計と保証範囲 |
+| [docs/hash-chain-testing.md](docs/hash-chain-testing.md) | テスト設計と現在の検証結果 |
 
 ## License
 
-TBD (likely Apache-2.0 or MIT)
-
+MIT License（[LICENSE](LICENSE) を参照）

@@ -311,12 +311,23 @@ Event 3
 | test_detect_tampering | イベント内容の改ざんを検知する |
 | test_detect_broken_prev_hash | prev_hashの不一致を検知する |
 | test_detect_broken_sequence | event_seqの不連続を検知する |
-| test_verify_chain_with_restart | 再起動を含むチェーンを検証できる |
-| test_sequence_reset_without_chain_start | 不正な連番リセットを検知する |
-| test_invalid_genesis | 不正なチェーン開始を検知する |
+| test_sequence_reset_without_chain_start | chain_startなしの連番リセットを検知する |
+| test_initial_chain_start_required | 先頭イベントがchain_startでないチェーンを拒否する |
+| test_initial_chain_start_seq | 先頭chain_startのevent_seqが1でない場合を拒否する |
+| test_invalid_genesis | 不正なチェーン開始（GENESISでないprev_hash）を検知する |
 | test_empty_chain | 空のチェーンを許容する |
 | test_single_event | 単一イベントを検証できる |
 | test_invalid_restart_sequence | 不正な再起動イベントの連番を検知する |
+| test_verify_chain_with_restart | 再起動を含むチェーンを検証できる |
+| test_trace_seq_interleaving | 複数trace_idのインターリーブを許容する |
+| test_invalid_first_trace_seq | trace_seqの初出が1でない場合を拒否する（パラメータ化） |
+| test_trace_seq_gap | trace_seqの欠番を検知する |
+| test_trace_seq_duplicate | trace_seqの重複を検知する |
+| test_missing_required_field | 必須フィールド欠落を検証エラーとして拒否する |
+| test_chain_id_change_without_chain_start | chain_startなしのchain_id変更を拒否する |
+| test_duplicate_chain_id | chain_idの再利用を拒否する |
+| test_system_trace_seq_continues | _systemのtrace_seqがセグメントをまたいで継続することを許容する |
+| test_system_trace_seq_reset_rejected | _systemのtrace_seqリセットを拒否する |
 
 ### 5.2. 正常なチェーンの検証(Valid Chain Verification)
 
@@ -499,10 +510,8 @@ Event 2
 
 この状態は、`test_invalid_restart_sequence` で検証します。
 
-ただし、現在の実装では、
-先頭イベントの `event_seq` に対する検証が十分ではありません。
-
-この点は今後の改善課題とします。
+先頭イベントに対する検証（先頭が `chain_start` であること、その `event_seq` が1であること）は、
+`test_initial_chain_start_required` と `test_initial_chain_start_seq` で検証します。
 
 ### English
 
@@ -754,9 +763,11 @@ pytestの実行結果には、各テストの成否が表示されます。
 | テストファイル | テスト件数 |
 |---|---:|
 | test_hasher.py | 5 |
-| test_verifier.py | 10 |
-| test_sample_events.py | 3 |
-| **合計** | **18** |
+| test_verifier.py | 23 |
+| test_sample_events.py | 4 |
+| **合計** | **32** |
+
+test_verifier.py の23件にはパラメータ化された異常系ケースを含みます。test_sample_events.py の4件は、サンプルチェーンの正常検証、スキーマ適合、改ざん検知、サンプルとスキーマの必須フィールド整合です。
 
 ### 10.3. 現在の実行結果
 
@@ -764,51 +775,30 @@ pytestの実行結果には、各テストの成否が表示されます。
 
 | 項目 | 件数 |
 |---|---:|
-| 実行テスト | 18 |
-| 成功 | 17 |
-| 失敗 | 1 |
+| 実行テスト | 32 |
+| 成功 | 32 |
+| 失敗 | 0 |
 
-失敗しているテストは以下です。
+ハッシュチェーン仕様 v2（セグメント連番、chain_id / trace_seq 必須化、ハッシュ対象の固定7項目）への移行に伴い、サンプルは `regenerate_sample.py` で再生成し、保存済みサンプルの正常性を確認済みです。
 
-```text
-test_sample_events.py::test_sample_chain_valid
-```
-
-発生している例外は以下です。
-
-```text
-HashChainVerificationError: Hash mismatch
-```
-
-保存済みサンプルJSONのハッシュ値と、
-現在のハッシュ計算処理による再計算結果が一致していません。
-
-このため、保存済みサンプルの正常性は現時点で確認できていません。
-
-また、同じサンプルを使用する異常系テストについても、
-期待した異常を検知できているか追加確認が必要です。
+以前に発生していた `test_sample_chain_valid` のハッシュ不一致は、旧サンプルのハッシュが旧仕様（`this_hash` を含む計算）で生成されていたことが原因であり、仕様 v2 への移行とサンプル再生成により解消しました。
 
 ### English
 
 Tests are executed using pytest through `uv`.
 
-The current suite contains 18 tests:
+The current suite contains 32 tests:
 
 * 5 hash calculation tests
-* 10 chain verification tests
-* 3 persisted sample tests
+* 23 chain verification tests (including parameterized negative cases)
+* 4 persisted sample tests
 
 As of December 11, 2026, the latest reported execution result is:
 
-* 17 passed
-* 1 failed
+* 32 passed
+* 0 failed
 
-The failing test is `test_sample_chain_valid`.
-
-The failure indicates a mismatch between a stored hash
-and the hash recalculated from the event data.
-
-The validity of the persisted sample has not yet been established.
+The sample was regenerated for hash chain specification v2 (per-segment sequencing, required chain_id / trace_seq, fixed seven hash input fields), and the persisted sample's validity has been established. The earlier hash mismatch in `test_sample_chain_valid` was caused by the old sample having been generated under the previous hash specification and has been resolved.
 
 ---
 
@@ -820,11 +810,14 @@ The validity of the persisted sample has not yet been established.
 
 * 同一イベントから同一ハッシュが生成される
 * JSONのキー順序に依存しない
+* ハッシュ対象が固定7項目であり、metadata 等の任意フィールドが結果に影響しない
 * イベント内容の変更をハッシュ不一致として検知する
 * 直前イベントとの接続異常を検知する
-* イベント連番の不連続を検知する
-* 正当な再起動による連番リセットを許容する
-* 不正な再起動時の連番を拒否する
+* イベント連番（event_seq / trace_seq）の欠番・重複・逆行を検知する
+* 初回起動を含め `chain_start` が必須であり、先頭イベントが `chain_start` でないチェーンを拒否する
+* 正当な再起動によるセグメント開始を許容し、`chain_id` の再利用と `chain_start` なしの連番リセットを拒否する
+* イベントの削除・並び替えを検知する
+* 必須フィールド欠落を例外ではなく検証エラーとして拒否する
 * 空および単一イベントの動作が現在の仕様に従う
 
 これらは、**現在の実装におけるハッシュチェーンの基本的な整合性検証機能**を確認するものです。

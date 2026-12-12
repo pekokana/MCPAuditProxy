@@ -1,0 +1,81 @@
+{
+  "target": ".venv/bin/python demo_server.py",
+  "classification": "dual-era",
+  "auto_probe": {
+    "mode": "auto",
+    "ok": true,
+    "negotiated_version": "2026-07-28",
+    "era": "modern",
+    "server_info": {
+      "name": "demo-server",
+      "version": ""
+    },
+    "tool_count": 3,
+    "tools": [
+      "get_weather",
+      "calc",
+      "cleanup_files"
+    ],
+    "discover": {
+      "_meta": {
+        "io.modelcontextprotocol/serverInfo": {
+          "name": "demo-server",
+          "version": ""
+        }
+      },
+      "ttlMs": 0,
+      "cacheScope": "private",
+      "supportedVersions": [
+        "2026-07-28"
+      ],
+      "capabilities": {
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "subscribe": true,
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "resultType": "complete"
+    }
+  },
+  "legacy_probe": {
+    "mode": "legacy",
+    "ok": true,
+    "negotiated_version": "2025-11-25",
+    "era": "legacy",
+    "server_info": {
+      "name": "demo-server",
+      "version": ""
+    },
+    "tool_count": 3,
+    "tools": [
+      "get_weather",
+      "calc",
+      "cleanup_files"
+    ],
+    "initialize": {
+      "protocolVersion": "2025-11-25",
+      "capabilities": {
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "subscribe": false,
+          "listChanged": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "serverInfo": {
+        "name": "demo-server",
+        "version": ""
+      }
+    }
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "target": "python legacy_only_server.py",
+  "classification": "legacy-only",
+  "auto_probe": {
+    "mode": "auto",
+    "ok": true,
+    "negotiated_version": "2025-06-18",
+    "era": "legacy",
+    "server_info": {
+      "name": "legacy-only-test",
+      "version": "0.1.0"
+    },
+    "tool_count": 1,
+    "tools": [
+      "echo"
+    ],
+    "initialize": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "serverInfo": {
+        "name": "legacy-only-test",
+        "version": "0.1.0"
+      }
+    }
+  },
+  "legacy_probe": {
+    "mode": "legacy",
+    "ok": true,
+    "negotiated_version": "2025-06-18",
+    "era": "legacy",
+    "server_info": {
+      "name": "legacy-only-test",
+      "version": "0.1.0"
+    },
+    "tool_count": 1,
+    "tools": [
+      "echo"
+    ],
+    "initialize": {
+      "protocolVersion": "2025-06-18",
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "serverInfo": {
+        "name": "legacy-only-test",
+        "version": "0.1.0"
+      }
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "target": "python modern_only_server.py",
+  "classification": "modern-only",
+  "auto_probe": {
+    "mode": "auto",
+    "ok": true,
+    "negotiated_version": "2026-07-28",
+    "era": "modern",
+    "server_info": {
+      "name": "modern-only-test",
+      "version": "0.1.0"
+    },
+    "tool_count": 1,
+    "tools": [
+      "echo"
+    ],
+    "discover": {
+      "_meta": {
+        "io.modelcontextprotocol/serverInfo": {
+          "name": "modern-only-test",
+          "version": "0.1.0"
+        }
+      },
+      "ttlMs": 60000,
+      "cacheScope": "private",
+      "supportedVersions": [
+        "2026-07-28"
+      ],
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "resultType": "complete"
+    }
+  },
+  "legacy_probe": {
+    "mode": "legacy",
+    "ok": false,
+    "error": "ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)"
+  }
+}

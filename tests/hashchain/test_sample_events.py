@@ -68,3 +68,22 @@ def test_sample_events_match_schema(sample_events):
 
     for event in sample_events:
         validator.validate(event)
+
+
+def test_sample_deleted_event_detected(sample_events):
+    """サンプルから中間イベントを削除すると検知される。"""
+
+    events = sample_events[:2] + sample_events[3:]
+
+    with pytest.raises(HashChainVerificationError):
+        verify_hash_chain(events)
+
+
+def test_sample_reordered_events_detected(sample_events):
+    """サンプルのイベントを並び替えると検知される。"""
+
+    events = list(sample_events)
+    events[1], events[2] = events[2], events[1]
+
+    with pytest.raises(HashChainVerificationError):
+        verify_hash_chain(events)

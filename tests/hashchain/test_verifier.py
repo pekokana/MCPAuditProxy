@@ -284,3 +284,85 @@ def test_system_trace_seq_reset_rejected(valid_chain, event_factory):
         match="trace_seq broken",
     ):
         verify_hash_chain(valid_chain + [restart])
+
+
+def test_detect_deleted_middle_event(valid_chain):
+    """中間イベントの削除は prev_hash の不整合で検知される。"""
+
+    events = [valid_chain[0], valid_chain[2]]
+
+    with pytest.raises(
+        HashChainVerificationError,
+        match="prev_hash mismatch",
+    ):
+        verify_hash_chain(events)
+
+
+def test_detect_deleted_chain_start(valid_chain, event_factory):
+    """セグメント境界の chain_start 削除も検知される。"""
+
+    restart = event_factory(
+        trace_id="_system",
+        seq=1,
+        trace_seq=2,
+        chain_id="segment-002",
+        prev_hash=valid_chain[-1]["hash"],
+        event_type="chain_start",
+    )
+    next_event = event_factory(
+        trace_id="trace-2",
+        seq=2,
+        trace_seq=1,
+        chain_id="segment-002",
+        prev_hash=restart["hash"],
+    )
+
+    # chain_start を消すと、次イベントの prev_hash が直前イベントと合わない
+    with pytest.raises(HashChainVerificationError):
+        verify_hash_chain(valid_chain + [next_event])
+
+
+def test_detect_reordered_events(valid_chain):
+    """隣接イベントの並び替えは prev_hash の不整合で検知される。"""
+
+    events = [valid_chain[0], valid_chain[2], valid_chain[1]]
+
+    with pytest.raises(
+        HashChainVerificationError,
+        match="prev_hash mismatch",
+    ):
+        verify_hash_chain(events)
+
+
+def test_detect_reordered_chain_start(valid_chain, event_factory):
+    """chain_start をセグメント途中に移動する並び替えも検知される。"""
+
+    restart = event_factory(
+        trace_id="_system",
+        seq=1,
+        trace_seq=2,
+        chain_id="segment-002",
+        prev_hash=valid_chain[-1]["hash"],
+        event_type="chain_start",
+    )
+
+    events = [valid_chain[0], restart, valid_chain[1], valid_chain[2]]
+
+    with pytest.raises(HashChainVerificationError):
+        verify_hash_chain(events)
+
+
+def test_full_rechain_not_detectable_without_external_anchor(valid_chain):
+    """既知の限界：全イベントを再計算（フルリチェーン）すると検知できない。
+
+    削除・並び替え・改ざんの検知は「ハッシュを再計算していない」ことが前提。
+    末尾ハッシュ等の外部アンカーが無い限り、整合した偽チェーンは通る。
+    この限界をテストとして明示し、外部アンカー導入時の回帰条件にする。
+    """
+
+    events = [dict(event) for event in valid_chain]
+    events[1]["event_type"] = "error"
+    rehash_chain(events)
+
+    # 現状は検知できない（例外が出ない）ことを固定する
+    verify_hash_chain(events)

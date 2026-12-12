@@ -1,10 +1,11 @@
 # MCPサーバー検証レポート（静的チェック）
 
-- 対象コマンド: `.venv/bin/python spike/demo_server.py`
+- 対象コマンド: `/tmp/mcp-venv/bin/python demo_server.py`
 - era分類: **dual-era**
 - 交渉リビジョン（主スコアの基準）: 2026-07-28
 - サーバー情報: demo-server
 - ツール数: 3
+- 判定辞書: rules/dictionaries.json
 
 ## 検証カバレッジ（監査3層）
 

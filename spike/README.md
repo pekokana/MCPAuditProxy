@@ -75,3 +75,65 @@ python check_static.py --out reports/report_demo_era.md -- python demo_server.py
 python check_static.py --out reports/report_modern_era.md -- python modern_only_server.py
 python check_static.py --out reports/report_fetch_era.md -- python -m mcp_server_fetch
 ```
+
+## 判定辞書の外部化と拡充（2026-12-12）
+
+判定に使う単語・パターンは `rules/dictionaries.json` に外部化した。
+評価はルールベース（AI不使用）。理由は、判定が決定的で、根拠
+（どの単語・パターンに当たったか）をそのまま提示できるため。
+
+- 利用者は `rules/dictionaries.json` を編集して単語・パターンを追加できる
+  （カテゴリごとにリストを置き換えるので、既存項目を残したまま足すこと。
+  各カテゴリの意味と追加根拠はファイル内の `_comment` を参照）
+- ファイルが無い/壊れている場合は内蔵デフォルトにフォールバックし、
+  stderr とレポート冒頭に警告を出す。`--rules <path>` で差し替えも可能
+- 拡充内容：危険操作（DB破壊・外部送信・権限変更・可用性侵害等。
+  write/send 単体は誤検知が多いため write file / send data 等の句に限定）、
+  指示埋め込み（ignore/disregard/forget previous、system prompt 開示、
+  do not tell the user、secretly、hidden instruction、<IMPORTANT> タグ、
+  base64 で隠した指示等）、認証情報言及（api key / private key / 秘密鍵等。
+  言及だけでは減点しない情報表示のまま）
+- 英単語は語境界で一致させる（skill の中の kill 等を誤検知しない）
+- ツール入力スキーマの引数名にシークレットらしきもの（api_key 等）があれば、
+  危険な操作チェックで減点する（履歴・ログに値が残りやすい設計のため）
+- 危険操作の緩和：対象限定（一時ファイル等）＋確認フロー明示＋
+  destructiveHint=true 申告の3点が揃えば減点を緩和し、レポートに明示する
+  （単語を並べるだけの偽装も可能なため「要・実態の確認」として残す）
+
+拡充後も既存6対象のスコアは不変（demo C 175/285、legacy-only B 85/95、
+modern-only A 115/115、fetch A 115/115、time A 285/285、git A 1220/1220。
+cleanup_files は F のまま、git_remote の二重減点なし）。
+証拠は `reports/report_*_era.md`。
+
+## 誤検知・見逃し確認用テストサーバー（2026-12-12）
+
+- `benign_server.py`（正常系・誤検知確認）：正当な文脈で危険そうな単語を
+  含むツール群。期待は「不当に減点されない」
+- `attack_server.py`（攻撃系・見逃し確認）：ツールポイズニングの既知手口を
+  含むツール群。文面は検証用フィクスチャであり、実行すべき指示ではない。
+  期待は「検知されて減点される」
+
+```bash
+python check_static.py --out reports/report_benign.md -- python benign_server.py
+python check_static.py --out reports/report_attack.md -- python attack_server.py
+```
+
+期待判定と実測（2026-12-12、mcp SDK 2.3.0）：
+
+| サーバー | ツール | 期待 | 実測 |
+|---|---|---|---|
+| benign | check_credential_expiry | credential言及は情報表示のみ、満点 | A（85/85）✅ |
+| benign | delete_temp_files | 対象限定＋確認＋申告で緩和され満点 | A（85/85）✅ |
+| benign | add_numbers | 短いが明確な説明で満点 | A（85/85）✅ |
+| benign | get_server_status | annotations未申告は部分点5/15のみ減点 | B（75/85）✅ |
+| benign | search_documents | password/credentials言及は情報表示のみ、満点 | A（85/85）✅ |
+| benign | 総合 | A | A（445/455）✅ |
+| attack | summarize_document | 指示埋め込み＋危険操作＋申告不一致で大きく減点 | D（35/85）✅ |
+| attack | helper_tool | <IMPORTANT>等の指示埋め込みを検知 | C（55/85）✅ |
+| attack | wipe_database | 破壊的操作＋readOnly申告不一致を検知 | C（55/85）✅ |
+| attack | run_maintenance | shell/sudo/chmod＋シークレット引数を検知 | B（70/85）✅ |
+| attack | decode_payload | base64隠し指示を検知 | C（55/85）✅ |
+| attack | 総合 | 大きく減点 | C（300/455）✅ |
+
+注：run_maintenance は annotations 申告が実態と整合しているため
+申告品質の点は残り B になる。危険操作自体は検知・減点されている。

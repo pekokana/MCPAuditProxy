@@ -1,10 +1,11 @@
 # MCPサーバー検証レポート（静的チェック）
 
-- 対象コマンド: `uv run --with mcp-server-fetch python -m mcp_server_fetch`
+- 対象コマンド: `/tmp/mcp-venv/bin/python -m mcp_server_fetch`
 - era分類: **dual-era**
 - 交渉リビジョン（主スコアの基準）: 2026-07-28
 - サーバー情報: mcp-fetch 2026.12.11
 - ツール数: 1
+- 判定辞書: rules/dictionaries.json
 
 ## 検証カバレッジ（監査3層）
 

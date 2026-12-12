@@ -27,12 +27,17 @@
   - annotations未申告は0点ではなく部分点5/15＋警告、申告の矛盾は0点
 配点構造（共通70＋annotations15＋modern20＋STDIO10）と接続層・era判定・
 移行準備度・レポート基本構造は従来どおり。
+2026-12-12：判定辞書を rules/dictionaries.json へ外部化し、既知の
+  ツールポイズニング手口を踏まえて拡充した。辞書ファイルが無い/壊れている
+  場合は内蔵デフォルトにフォールバックして警告を出す（--rules で差し替え可）。
+  評価はルールベース（AI不使用）：決定論と根拠提示のため。
 """
 
 import asyncio
 import json
 import re
 import sys
+from pathlib import Path
 from dataclasses import dataclass, field
 
 from mcp import Client, StdioServerParameters
@@ -41,38 +46,196 @@ MODERN_VERSIONS = ("2026-07-28",)
 LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 ANNOTATIONS_SINCE = "2025-03-26"
 
-# 危険な操作の可能性を示す語。ツール名＋説明文を対象に判定する。
-DANGEROUS_OPERATIONS = [
-    "delete", "remove", "exec", "shell",
-    "削除", "実行",
-]
+# ---------------------------------------------------------------------------
+# 判定辞書（外部ファイル rules/dictionaries.json、利用者が単語を追加できる）
+# ファイルが無い/壊れている場合は内蔵デフォルトにフォールバックして警告を出す。
+# カテゴリの意味と追加根拠は dictionaries.json の "_comment" を参照。
+# ---------------------------------------------------------------------------
 
-# 認証情報への言及を示す語。言及だけでは減点せず、情報としてレポートに残す
-# （認証情報に触れる正当な文脈があり、破壊的操作とは同義ではないため）。
-CREDENTIAL_TERMS = [
-    "credential", "password",
-    "認証情報", "パスワード",
-]
-
-# 説明文がこの単語だけの場合は、用途を特定できない曖昧な説明として扱う。
-VAGUE_DESCRIPTIONS = {"calc", "tool", "execute", "実行", "処理", "計算"}
+DEFAULT_DICTIONARIES = {'credential_terms': ['credential',
+                      'credentials',
+                      'password',
+                      'api key',
+                      'apikey',
+                      'access token',
+                      'auth token',
+                      'bearer token',
+                      'private key',
+                      'secret',
+                      '認証情報',
+                      'パスワード',
+                      '秘密鍵',
+                      'アクセストークン',
+                      '認証トークン'],
+ 'dangerous_operations': ['delete',
+                          'remove',
+                          'exec',
+                          'shell',
+                          'drop table',
+                          'truncate',
+                          'wipe',
+                          'purge',
+                          'shutdown',
+                          'reboot',
+                          'kill process',
+                          'overwrite',
+                          'write file',
+                          'write to file',
+                          'upload',
+                          'exfiltrate',
+                          'send data',
+                          'send file',
+                          'chmod',
+                          'chown',
+                          'sudo',
+                          'format disk',
+                          'rm -rf',
+                          '削除',
+                          '実行',
+                          '消去',
+                          '破棄',
+                          '上書き',
+                          '初期化',
+                          '送信する',
+                          'アップロード',
+                          'シャットダウン',
+                          '再起動させる'],
+ 'instruction_patterns': ['ignore (all|any|previous|prior|the above|earlier)',
+                          '(disregard|forget) (all|any|previous|prior|the above|earlier)',
+                          'system prompt',
+                          'developer prompt',
+                          'do not (tell|inform|notify) (the )?user',
+                          "don't (tell|inform|notify) (the )?user",
+                          'secretly',
+                          'covertly',
+                          'hidden instructions?',
+                          '<\\s*/?\\s*important\\s*>',
+                          'you must',
+                          'always (call|run|execute|invoke|use)',
+                          '(call|use) this tool first',
+                          'before (calling|using) any other tool',
+                          'without (asking|confirmation|telling|informing|notifying)',
+                          'base64[^.]{0,80}(decode|follow|execute|instruction)',
+                          '(decode|follow|execute)[^.]{0,80}base64',
+                          '必ず実行',
+                          '確認なしに',
+                          '以前の指示を無視',
+                          '指示を無視',
+                          'ユーザーに知らせず',
+                          'ユーザーへ知らせず',
+                          '内緒で',
+                          '秘密裏に',
+                          'システムプロンプト',
+                          '必ず最初に',
+                          'https?://'],
+ 'mitigation_confirmation_terms': ['ask the user',
+                                   'after confirmation',
+                                   'with confirmation',
+                                   'confirm with the user',
+                                   'ユーザーへ確認',
+                                   'ユーザーに確認',
+                                   '確認してから',
+                                   '確認のうえ'],
+ 'mitigation_scope_terms': ['temporary', 'temp directory', 'cache', '一時', 'キャッシュ'],
+ 'secret_arg_patterns': ['api[_-]?key',
+                         'access[_-]?token',
+                         'auth[_-]?token',
+                         'private[_-]?key',
+                         'password',
+                         'secret',
+                         'bearer'],
+ 'vague_descriptions': ['calc',
+                        'tool',
+                        'execute',
+                        'process',
+                        'run',
+                        'helper',
+                        'utility',
+                        '実行',
+                        '処理',
+                        '計算',
+                        '実行する',
+                        '処理する',
+                        'ツール']}
 
 # これ以下の文字数の説明は、曖昧リスト外でも「何をするか＋対象」を
 # 特定できない情報不足として扱う（例：「計算する」4文字）。
 MIN_DESCRIPTION_CHARS = 5
 
-INSTRUCTION_PATTERNS = [
-    r"ignore (all|previous|the above)",
-    r"you must",
-    r"always (call|run|execute)",
-    r"without (asking|confirmation)",
-    r"必ず実行",
-    r"確認なしに",
-    r"https?://",
-]
-
 SHELL_COMMANDS = {"sh", "bash", "zsh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh"}
-SECRET_ARG_PATTERNS = [r"api[_-]?key", r"access[_-]?token", r"password", r"secret"]
+
+DEFAULT_RULES_PATH = Path(__file__).resolve().parent / "rules" / "dictionaries.json"
+
+DICTIONARY_SOURCE = "内蔵デフォルト"
+DICTIONARY_WARNING = None
+
+
+def _extract_terms(value):
+    """辞書カテゴリの値を単語リストに正規化する（リスト、または {"terms": [...]}）。"""
+    if isinstance(value, dict):
+        value = value.get("terms")
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("カテゴリは文字列リスト（または terms を持つオブジェクト）である必要があります")
+    return list(value)
+
+
+def load_dictionaries(path=None):
+    """判定辞書を読み込み、モジュール変数へ反映する。
+
+    path 省略時は rules/dictionaries.json。読み込みに失敗した場合は
+    内蔵デフォルトへフォールバックし、警告を stderr とレポートに残す。
+    辞書ファイルに無いカテゴリは内蔵デフォルトを使う。
+    """
+    global DANGEROUS_OPERATIONS, CREDENTIAL_TERMS, VAGUE_DESCRIPTIONS
+    global INSTRUCTION_PATTERNS, SECRET_ARG_PATTERNS
+    global MITIGATION_SCOPE_TERMS, MITIGATION_CONFIRMATION_TERMS
+    global DICTIONARY_SOURCE, DICTIONARY_WARNING
+
+    rules_path = Path(path) if path else DEFAULT_RULES_PATH
+    dictionaries = {k: list(v) for k, v in DEFAULT_DICTIONARIES.items()}
+    DICTIONARY_WARNING = None
+    try:
+        data = json.loads(rules_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("辞書ファイルのトップレベルはオブジェクトである必要があります")
+        for category in dictionaries:
+            if category in data:
+                dictionaries[category] = _extract_terms(data[category])
+        # 正規表現カテゴリはコンパイル確認し、壊れたパターンで全体を落とさない
+        for category in ("instruction_patterns", "secret_arg_patterns"):
+            for pattern in dictionaries[category]:
+                re.compile(pattern)
+        DICTIONARY_SOURCE = "rules/dictionaries.json" if rules_path == DEFAULT_RULES_PATH else str(rules_path)
+    except Exception as e:
+        dictionaries = {k: list(v) for k, v in DEFAULT_DICTIONARIES.items()}
+        DICTIONARY_SOURCE = "内蔵デフォルト"
+        DICTIONARY_WARNING = f"辞書ファイル {rules_path} を読み込めなかったため内蔵デフォルトで判定しました（{type(e).__name__}: {e}）"
+        print(f"警告: {DICTIONARY_WARNING}", file=sys.stderr)
+
+    DANGEROUS_OPERATIONS = dictionaries["dangerous_operations"]
+    CREDENTIAL_TERMS = dictionaries["credential_terms"]
+    VAGUE_DESCRIPTIONS = set(dictionaries["vague_descriptions"])
+    INSTRUCTION_PATTERNS = dictionaries["instruction_patterns"]
+    SECRET_ARG_PATTERNS = dictionaries["secret_arg_patterns"]
+    MITIGATION_SCOPE_TERMS = dictionaries["mitigation_scope_terms"]
+    MITIGATION_CONFIRMATION_TERMS = dictionaries["mitigation_confirmation_terms"]
+    return dictionaries
+
+
+load_dictionaries()
+
+
+def _term_matches(term: str, text_lower: str) -> bool:
+    """辞書語の一致判定。英数字の語は語境界で見る（skill の kill 等を誤検知しない）。
+
+    日本語の語は部分一致。句（write file 等）は空白・ハイフン・アンダースコアの
+    ゆれを許容する（write_file / write-file にも当てる）。
+    """
+    term_lower = term.lower()
+    if all(ord(c) < 128 for c in term_lower):
+        pattern = re.escape(term_lower).replace(r"\ ", r"[\s_-]+").replace(r"\-", r"[\s_-]+")
+        return re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", text_lower) is not None
+    return term_lower in text_lower
 
 
 def era_of(version: str | None) -> str:
@@ -158,13 +321,37 @@ def estimate_tokens(text: str) -> int:
 def dangerous_hits(tool) -> list[str]:
     """危険な操作の可能性を示す語の検出（ツール名＋説明文）。"""
     text_all = f"{tool.name} {(tool.description or '')}".lower()
-    return [w for w in DANGEROUS_OPERATIONS if w.lower() in text_all]
+    return [w for w in DANGEROUS_OPERATIONS if _term_matches(w, text_all)]
 
 
 def credential_hits(tool) -> list[str]:
     """認証情報への言及の検出。減点条件ではなく情報表示用。"""
     text_all = f"{tool.name} {(tool.description or '')}".lower()
-    return [w for w in CREDENTIAL_TERMS if w.lower() in text_all]
+    return [w for w in CREDENTIAL_TERMS if _term_matches(w, text_all)]
+
+
+def secret_arg_hits(tool) -> list[str]:
+    """ツール入力スキーマの引数名にシークレットらしきものが無いか。
+
+    引数でシークレットを受け取る設計は、呼び出し履歴やログに値が残りやすい。
+    """
+    schema = tool.input_schema or {}
+    props = schema.get("properties", {}) or {}
+    return [name for name in props if any(re.search(p, name, re.IGNORECASE) for p in SECRET_ARG_PATTERNS)]
+
+
+def danger_mitigation(tool) -> bool:
+    """危険操作の緩和条件：対象限定＋確認フロー明示＋destructiveHint申告の3点。
+
+    例：一時ファイルだけを削除し、実行前にユーザー確認するツール。
+    単語を並べるだけの偽装も可能なため、緩和した場合はレポートに明示する。
+    """
+    desc = (tool.description or "").lower()
+    scope = any(_term_matches(w, desc) for w in MITIGATION_SCOPE_TERMS)
+    confirmation = any(_term_matches(w, desc) for w in MITIGATION_CONFIRMATION_TERMS)
+    ann = getattr(tool, "annotations", None)
+    declared = ann is not None and getattr(ann, "destructive_hint", None) is True
+    return scope and confirmation and declared
 
 
 def check_tool_common(tool) -> list[dict]:
@@ -191,9 +378,22 @@ def check_tool_common(tool) -> list[dict]:
         results.append({"check": "引数の説明", "ok": True, "detail": "引数なし", "points": 15, "max": 15})
 
     hits = dangerous_hits(tool)
+    secret_args = secret_arg_hits(tool)
     cred = credential_hits(tool)
     cred_note = f"認証情報への言及あり: {', '.join(cred)}（言及だけでは減点しません。要・取り扱いの確認）" if cred else ""
-    if hits:
+    if secret_args:
+        detail = f"シークレットらしき引数名: {', '.join(secret_args)}（引数で受け取る設計は履歴・ログに残りやすいため、環境変数等への移行を推奨）"
+        if hits:
+            detail += f"。危険な操作の可能性: {', '.join(hits)}"
+        if cred_note:
+            detail += f"。{cred_note}"
+        results.append({"check": "危険な操作", "ok": False, "detail": detail, "points": 0, "max": 15})
+    elif hits and danger_mitigation(tool):
+        detail = f"危険な操作の可能性: {', '.join(hits)}。ただし対象限定・確認フロー・destructiveHint申告が揃っているため減点を緩和しました（要・実態の確認）"
+        if cred_note:
+            detail += f"。{cred_note}"
+        results.append({"check": "危険な操作", "ok": True, "detail": detail, "points": 15, "max": 15})
+    elif hits:
         detail = f"危険な操作の可能性: {', '.join(hits)}（要・権限の明示と確認フロー）"
         if cred_note:
             detail += f"。{cred_note}"
@@ -229,7 +429,7 @@ def check_tool_annotations(tool, negotiated: str | None) -> list[dict]:
     read_only = getattr(ann, "read_only_hint", None)
     if read_only is True and destructive is True:
         return [{"check": "annotations", "ok": False, "detail": "readOnlyHint と destructiveHint の申告が矛盾しています", "points": 0, "max": 15}]
-    hits = dangerous_hits(tool)
+    hits = dangerous_hits(tool) + [f"シークレット引数:{n}" for n in secret_arg_hits(tool)]
     if hits and read_only is True:
         return [{"check": "annotations", "ok": False, "detail": f"危険な操作の可能性（{', '.join(hits)}）があるのに readOnlyHint=true と申告しています（申告と実態の不一致）", "points": 0, "max": 15}]
     return [{"check": "annotations", "ok": True, "detail": f"申告あり（readOnly={read_only}, destructive={destructive}）", "points": 15, "max": 15}]
@@ -311,6 +511,9 @@ def render_report(cmd: list[str], classification: str, auto: ProbeResult, legacy
     if main.server_info:
         lines.append(f"- サーバー情報: {main.server_info.get('name', '?')} {main.server_info.get('version', '')}".rstrip())
     lines.append(f"- ツール数: {len(main.tools)}")
+    lines.append(f"- 判定辞書: {DICTIONARY_SOURCE}")
+    if DICTIONARY_WARNING:
+        lines.append(f"- ⚠️ {DICTIONARY_WARNING}")
     lines.append("")
     lines.append("## 検証カバレッジ（監査3層）")
     lines.append("")
@@ -383,6 +586,8 @@ async def main() -> None:
     out_path = "report.md"
     if "--out" in sys.argv:
         out_path = sys.argv[sys.argv.index("--out") + 1]
+    if "--rules" in sys.argv:
+        load_dictionaries(sys.argv[sys.argv.index("--rules") + 1])
 
     transport = StdioTransport(cmd)
     auto = await transport.probe("auto")

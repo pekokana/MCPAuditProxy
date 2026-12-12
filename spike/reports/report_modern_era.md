@@ -1,10 +1,11 @@
 # MCPサーバー検証レポート（静的チェック）
 
-- 対象コマンド: `.venv/bin/python spike/modern_only_server.py`
+- 対象コマンド: `/tmp/mcp-venv/bin/python modern_only_server.py`
 - era分類: **modern-only**
 - 交渉リビジョン（主スコアの基準）: 2026-07-28
 - サーバー情報: modern-only-test 0.1.0
 - ツール数: 1
+- 判定辞書: rules/dictionaries.json
 
 ## 検証カバレッジ（監査3層）
 

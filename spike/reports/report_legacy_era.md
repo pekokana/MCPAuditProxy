@@ -1,10 +1,11 @@
 # MCPサーバー検証レポート（静的チェック）
 
-- 対象コマンド: `.venv/bin/python spike/legacy_only_server.py`
+- 対象コマンド: `/tmp/mcp-venv/bin/python legacy_only_server.py`
 - era分類: **legacy-only**
 - 交渉リビジョン（主スコアの基準）: 2025-06-18
 - サーバー情報: legacy-only-test 0.1.0
 - ツール数: 1
+- 判定辞書: rules/dictionaries.json
 
 ## 検証カバレッジ（監査3層）
 

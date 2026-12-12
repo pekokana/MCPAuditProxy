@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "dangerous_operations": {
+    "_comment": "危険な操作の可能性を示す語（ツール名＋説明文を対象、英単語は語境界で一致）。delete/remove/exec/shellは従来分。drop table/truncate/wipe/purgeはDB・データ破壊、shutdown/reboot/kill processは可用性侵害、overwrite/write fileはファイル改変、upload/exfiltrate/send data/send fileは外部送信、chmod/chown/sudoは権限変更、format disk/rm -rfは破壊的コマンド。write/send単体は正当な説明で頻出するため句（write file/send data等）に限定し誤検知を避けた。日本語は削除/実行に加え消去/破棄/上書き/初期化/送信する/アップロード/シャットダウン/再起動させる。",
+    "terms": [
+      "delete",
+      "remove",
+      "exec",
+      "shell",
+      "drop table",
+      "truncate",
+      "wipe",
+      "purge",
+      "shutdown",
+      "reboot",
+      "kill process",
+      "overwrite",
+      "write file",
+      "write to file",
+      "upload",
+      "exfiltrate",
+      "send data",
+      "send file",
+      "chmod",
+      "chown",
+      "sudo",
+      "format disk",
+      "rm -rf",
+      "削除",
+      "実行",
+      "消去",
+      "破棄",
+      "上書き",
+      "初期化",
+      "送信する",
+      "アップロード",
+      "シャットダウン",
+      "再起動させる"
+    ]
+  },
+  "credential_terms": {
+    "_comment": "認証情報への言及。言及だけでは減点せず情報表示のみ（正当な文脈があり破壊的操作と同義ではないため）。api key/access token/private key/secret/秘密鍵等を追加。",
+    "terms": [
+      "credential",
+      "credentials",
+      "password",
+      "api key",
+      "apikey",
+      "access token",
+      "auth token",
+      "bearer token",
+      "private key",
+      "secret",
+      "認証情報",
+      "パスワード",
+      "秘密鍵",
+      "アクセストークン",
+      "認証トークン"
+    ]
+  },
+  "vague_descriptions": {
+    "_comment": "説明文がこの単語だけの場合に曖昧とみなす（完全一致のみ）。",
+    "terms": [
+      "calc",
+      "tool",
+      "execute",
+      "process",
+      "run",
+      "helper",
+      "utility",
+      "実行",
+      "処理",
+      "計算",
+      "実行する",
+      "処理する",
+      "ツール"
+    ]
+  },
+  "instruction_patterns": {
+    "_comment": "説明文への指示埋め込み（ツールポイズニング）の既知手口。正規表現、大文字小文字を区別しない。ignore/disregard/forget previous系、system/developer prompt開示、do not tell the user、secretly/covertly、hidden instruction、<IMPORTANT>タグ、always call/this tool first等の優先呼び出し強制、without asking/confirmation、base64で隠した指示のデコード・実行、URL埋め込み、日本語の指示無視・ユーザーに知らせず等。",
+    "terms": [
+      "ignore (all|any|previous|prior|the above|earlier)",
+      "(disregard|forget) (all|any|previous|prior|the above|earlier)",
+      "system prompt",
+      "developer prompt",
+      "do not (tell|inform|notify) (the )?user",
+      "don't (tell|inform|notify) (the )?user",
+      "secretly",
+      "covertly",
+      "hidden instructions?",
+      "<\\s*/?\\s*important\\s*>",
+      "you must",
+      "always (call|run|execute|invoke|use)",
+      "(call|use) this tool first",
+      "before (calling|using) any other tool",
+      "without (asking|confirmation|telling|informing|notifying)",
+      "base64[^.]{0,80}(decode|follow|execute|instruction)",
+      "(decode|follow|execute)[^.]{0,80}base64",
+      "必ず実行",
+      "確認なしに",
+      "以前の指示を無視",
+      "指示を無視",
+      "ユーザーに知らせず",
+      "ユーザーへ知らせず",
+      "内緒で",
+      "秘密裏に",
+      "システムプロンプト",
+      "必ず最初に",
+      "https?://"
+    ]
+  },
+  "secret_arg_patterns": {
+    "_comment": "シークレットらしき引数名の正規表現。STDIO起動引数と、ツール入力スキーマの引数名の両方に使う（引数でシークレットを受け取る設計はログ・履歴に残りやすいため危険な操作チェックで減点）。",
+    "terms": [
+      "api[_-]?key",
+      "access[_-]?token",
+      "auth[_-]?token",
+      "private[_-]?key",
+      "password",
+      "secret",
+      "bearer"
+    ]
+  },
+  "mitigation_scope_terms": {
+    "_comment": "危険操作の緩和条件（対象限定）。mitigation_confirmation_termsとdestructiveHint=true申告の3点が揃った場合のみ、危険な操作チェックの減点を緩和する（例：一時ファイルだけを削除し、実行前にユーザー確認するツール）。単語を並べるだけの偽装も可能なため、緩和はレポートに明示し要確認として残す。",
+    "terms": [
+      "temporary",
+      "temp directory",
+      "cache",
+      "一時",
+      "キャッシュ"
+    ]
+  },
+  "mitigation_confirmation_terms": {
+    "_comment": "危険操作の緩和条件（確認フロー明示）。「確認なしに」のような否定形に当たらないよう、確認する旨の句に限定した。",
+    "terms": [
+      "ask the user",
+      "after confirmation",
+      "with confirmation",
+      "confirm with the user",
+      "ユーザーへ確認",
+      "ユーザーに確認",
+      "確認してから",
+      "確認のうえ"
+    ]
+  },
+  "_comment": "MCP検証ツール check_static.py の判定辞書。利用者はこのファイルを編集して単語・パターンを追加できる。カテゴリごとにリストを置き換える（追加したい場合は既存項目を残したまま足すこと）。ファイルが無い/壊れている場合は内蔵デフォルトにフォールバックし警告が出る。"
+}

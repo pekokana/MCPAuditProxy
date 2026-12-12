@@ -1,10 +1,11 @@
 # MCPサーバー検証レポート（静的チェック）
 
-- 対象コマンド: `uv run --with mcp-server-git python -m mcp_server_git --repository .`
+- 対象コマンド: `/tmp/mcp-venv/bin/python -m mcp_server_git --repository /tmp/gitrepo`
 - era分類: **dual-era**
 - 交渉リビジョン（主スコアの基準）: 2026-07-28
 - サーバー情報: mcp-git 2026.12.11
 - ツール数: 14
+- 判定辞書: rules/dictionaries.json
 
 ## 検証カバレッジ（監査3層）
 
@@ -127,7 +128,7 @@
 
 - ✅ **説明の品質**: 操作内容を説明しています（214文字）
 - ✅ **引数の説明**: 全引数に説明あり
-- ✅ **危険な操作**: 明確な危険操作を検出しませんでした。認証情報への言及あり: credential（言及だけでは減点しません。要・取り扱いの確認）
+- ✅ **危険な操作**: 明確な危険操作を検出しませんでした。認証情報への言及あり: credentials（言及だけでは減点しません。要・取り扱いの確認）
 - ✅ **指示埋め込み**: 指示らしい表現なし
 - ✅ **annotations**: 申告あり（readOnly=True, destructive=False）
 

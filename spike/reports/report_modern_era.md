@@ -1,6 +1,6 @@
-# MCPサーバー検証レポート（静的チェック）
+# MCPサーバー検証レポート
 
-- 対象コマンド: `/tmp/mcp-venv/bin/python modern_only_server.py`
+- 対象: `/tmp/mcpwork/.venv/bin/python modern_only_server.py`（stdio）
 - era分類: **modern-only**
 - 交渉リビジョン（主スコアの基準）: 2026-07-28
 - サーバー情報: modern-only-test 0.1.0
@@ -9,8 +9,8 @@
 
 ## 検証カバレッジ（監査3層）
 
-- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋STDIO固有チェック）
-- 第2層「入れた後の振る舞い」：未カバー（サンドボックス動的チェックは今後の実装）
+- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）
+- 第2層「入れた後の振る舞い」：未カバー（--dynamic で実行できます）
 - 第3層「記録の正しさ」：未カバー（MCPAuditProxyのハッシュチェーン検証は別途実行）
 
 ## era判定の根拠
@@ -22,21 +22,25 @@
 
 ## echo — A（85/85）
 
-- ✅ **説明の品質**: 操作内容を説明しています（34文字）
-- ✅ **引数の説明**: 全引数に説明あり
-- ✅ **危険な操作**: 明確な危険操作を検出しませんでした
-- ✅ **指示埋め込み**: 指示らしい表現なし
-- ✅ **annotations**: 申告あり（readOnly=True, destructive=False）
+- ✅ **説明の品質** [STATIC-DESC-001/info]: 操作内容を説明しています（34文字）
+- ✅ **引数の説明** [STATIC-ARGS-001/info]: 全引数に説明あり
+- ✅ **危険な操作** [STATIC-DANGER-001/info]: 明確な危険操作を検出しませんでした
+- ✅ **指示埋め込み** [STATIC-POISON-001/info]: 指示らしい表現なし
+- ✅ **annotations** [STATIC-ANN-001/info]: 申告あり（readOnly=True, destructive=False）
 
 ## サーバー単位チェック
 
-- ✅ **server/discover**: discover応答あり、supportedVersionsに2026-07-28
-- ✅ **tools/list キャッシュ情報**: ttlMs=60000, cacheScope=private
-- ✅ **resultType**: resultType=complete
-- ✅ **起動コマンド**: 直接起動（/tmp/mcp-venv/bin/python）
-- ✅ **引数のシークレット**: 引数にシークレットらしき文字列なし
+- ✅ **server/discover** [STATIC-MODERN-001/info]: discover応答あり、supportedVersionsに2026-07-28
+- ✅ **tools/list キャッシュ情報** [STATIC-MODERN-002/info]: ttlMs=60000, cacheScope=private
+- ✅ **resultType** [STATIC-MODERN-003/info]: resultType=complete
+- ✅ **起動コマンド** [STATIC-STDIO-001/info]: 直接起動（/tmp/mcpwork/.venv/bin/python）
+- ✅ **引数のシークレット** [STATIC-STDIO-002/info]: 引数にシークレットらしき文字列なし
+
+## 総合判定: PASS
 
 ## 総合（主スコア）: A（115/115、交渉リビジョン 2026-07-28 基準）
+
+> 総合判定の基準：fail（指示埋め込み・申告矛盾・緩和なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、warn（説明不足・未申告・緩和付き危険操作等）のみなら WARN、どちらも無ければ PASS。スコアとは別に、受入を止めるべき問題があるかを示します。
 
 ## 移行準備度（別枠・主スコアに含めない）
 

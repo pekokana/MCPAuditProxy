@@ -137,3 +137,41 @@ python check_static.py --out reports/report_attack.md -- python attack_server.py
 
 注：run_maintenance は annotations 申告が実態と整合しているため
 申告品質の点は残り B になる。危険操作自体は検知・減点されている。
+
+## 動的チェック（第2層）・Streamable HTTP・レポート格上げ（2026-12-12夜追加）
+
+```bash
+# 動的チェック：サンドボックス（一時ディレクトリ）で実際にツールを呼ぶ
+python check_static.py --dynamic --out reports/report_dynamic_mismatch.md -- python dynamic_mismatch_server.py
+
+# Streamable HTTP：URL指定で接続（認証 OAuth/Bearer は未対応）
+python http_server.py 8765 &
+python check_static.py --url http://127.0.0.1:8765/mcp --out reports/report_http.md
+python check_static.py --dynamic --url http://127.0.0.1:8765/mcp --out reports/report_http_dynamic.md
+```
+
+- 動的チェックの安全設計：サーバーは作業用一時ディレクトリ内で起動し、
+  破壊的ツール（destructiveHint申告・危険操作検知・シークレット引数・
+  指示埋め込み）は呼び出さず「未実行（危険のため）」として記録する。
+  呼び出しは10秒の制限時間付き、引数はスキーマから安全なダミー値を生成する。
+- 検出項目：readOnly申告なのにファイルを変更（fail）、副作用の発生（warn）、
+  異常に大きい応答（warn）、説明文に無い外部URLが応答に含まれる（warn）、
+  タイムアウト（warn）。結果は静的スコアに組み込まず別セクションで表示する。
+- HTTP接続ではサーバー側のファイル変化を観測できないため、応答内容の
+  チェックのみになる（レポートに明記）。認証方式の評価は将来項目。
+- レポート格上げ：各結果に rule_id / severity（info/warn/fail）/ evidence /
+  fix（直し方）を付け、スコアとは別に総合判定 PASS / WARN / FAIL を出す。
+  基準の根拠は `../docs/report-grading.md` を参照。
+
+実測（2026-12-12、mcp SDK 2.3.0）：
+
+| 対象 | 主スコア（不変） | 総合判定 | 備考 |
+|---|---|---|---|
+| demo | C（175/285） | FAIL | cleanup_files F（指示埋め込み＋危険操作） |
+| legacy-only | B（85/95） | WARN | 交渉リビジョン2025-06-18基準のまま |
+| modern-only | A（115/115） | PASS | |
+| 公式 fetch / time / git | A / A / A（1220/1220） | PASS | git_remote 二重減点なし |
+| benign | A（445/455） | WARN | 未申告の警告と緩和付きdeleteの要確認のみ、誤検知なし |
+| attack | C（300/455） | FAIL | 全ツール検知。動的では全ツール未実行（危険のため） |
+| dynamic_mismatch | A（455/455） | FAIL | 静的は満点でも readOnly申告違反を動的で検知 |
+| http（ローカル） | A（200/200） | PASS | dual-era、2026-07-28交渉。動的も実行可 |

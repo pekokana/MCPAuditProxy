@@ -1,10 +1,12 @@
 """MCPサーバー静的チェック（第2週スプリント版：era検出＋リビジョン別チェック）。
 
 使い方:
-    python check_static.py -- <サーバー起動コマンド...>
+    python check_static.py [--dynamic] -- <サーバー起動コマンド...>
+    python check_static.py [--dynamic] --url <Streamable HTTPのURL>
 例:
     python check_static.py -- python demo_server.py
-    python check_static.py -- python modern_only_server.py
+    python check_static.py --dynamic -- python dynamic_mismatch_server.py
+    python check_static.py --url http://127.0.0.1:8765/mcp
     python check_static.py -- python -m mcp_server_fetch
 
 やること:
@@ -31,12 +33,21 @@
   ツールポイズニング手口を踏まえて拡充した。辞書ファイルが無い/壊れている
   場合は内蔵デフォルトにフォールバックして警告を出す（--rules で差し替え可）。
   評価はルールベース（AI不使用）：決定論と根拠提示のため。
+2026-12-12夜：動的チェック（第2層、--dynamic）、Streamable HTTP対応（--url、
+  認証は未対応）、レポート格上げ（rule_id/severity/evidence/fix と
+  PASS/WARN/FAIL総合判定）を追加。配点構造と静的スコアは不変。
 """
 
 import asyncio
+import hashlib
 import json
+import os
 import re
 import sys
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -266,13 +277,19 @@ class StdioTransport:
 
     name = "stdio"
 
-    def __init__(self, cmd: list[str]):
+    def __init__(self, cmd: list[str], cwd: str | None = None):
         self.cmd = cmd
+        self.cwd = cwd
+
+    @asynccontextmanager
+    async def open_client(self, mode: str):
+        params = StdioServerParameters(command=self.cmd[0], args=self.cmd[1:], cwd=self.cwd)
+        async with Client(params, mode=mode) as client:
+            yield client
 
     async def probe(self, mode: str) -> ProbeResult:
-        params = StdioServerParameters(command=self.cmd[0], args=self.cmd[1:])
         try:
-            async with Client(params, mode=mode) as client:
+            async with self.open_client(mode) as client:
                 listed = await client.list_tools()
                 result = ProbeResult(
                     mode=mode,
@@ -296,8 +313,47 @@ class StdioTransport:
             return ProbeResult(mode=mode, ok=False, error=f"{type(e).__name__}: {e}"[:300])
 
 
-# 将来の Streamable HTTP はここに HttpTransport を追加し、同じ probe() を実装する。
-# 旧HTTP+SSEは接続対象にせず、移行準備度の評価対象として扱う（2026-12-11確定）。
+class HttpTransport:
+    """Streamable HTTPトランスポート。StdioTransport と同じ probe() を実装する。
+
+    認証（OAuth / Bearer等）は未対応。認証が必要なサーバーには接続できない。
+    旧HTTP+SSEは接続対象にせず、移行準備度の評価対象として扱う（2026-12-11確定）。
+    """
+
+    name = "streamable-http"
+
+    def __init__(self, url: str):
+        self.url = url
+
+    @asynccontextmanager
+    async def open_client(self, mode: str):
+        async with Client(self.url, mode=mode) as client:
+            yield client
+
+    async def probe(self, mode: str) -> ProbeResult:
+        try:
+            async with self.open_client(mode) as client:
+                listed = await client.list_tools()
+                result = ProbeResult(
+                    mode=mode,
+                    ok=True,
+                    negotiated_version=client.protocol_version,
+                    server_info=client.server_info.model_dump(exclude_none=True)
+                    if client.server_info else None,
+                    tools=list(listed.tools),
+                    list_ttl_ms=getattr(listed, "ttl_ms", None),
+                    list_cache_scope=getattr(listed, "cache_scope", None),
+                    list_result_type=getattr(listed, "result_type", None),
+                )
+                discover = getattr(client.session, "discover_result", None)
+                if discover is not None:
+                    result.discover = discover.model_dump(by_alias=True, exclude_none=True)
+                init = getattr(client.session, "initialize_result", None)
+                if init is not None:
+                    result.initialize = init.model_dump(by_alias=True, exclude_none=True)
+                return result
+        except Exception as e:
+            return ProbeResult(mode=mode, ok=False, error=f"{type(e).__name__}: {e}"[:300])
 
 
 def classify(auto: ProbeResult, legacy: ProbeResult) -> str:
@@ -489,6 +545,295 @@ def migration_notes(classification: str, main: ProbeResult) -> list[str]:
     return notes
 
 
+# ---------------------------------------------------------------------------
+# レポート格上げ（2026-12-12）：各結果に rule_id / severity / evidence / fix を付け、
+# スコアとは別に総合判定 PASS / WARN / FAIL を出す。
+# severity の決め方（根拠は docs/report-grading.md 参照）：
+#   fail = 受入を止めるべき問題（指示埋め込み、申告矛盾、緩和なしの危険操作、
+#          動的チェックでの readOnly 申告違反）
+#   warn = 直すべきだが受入判断は人間が下せる問題（説明不足、未申告、緩和付き危険操作等）
+#   info = 問題なし、または情報表示（認証情報への言及、危険ツールの未実行記録等）
+# 総合判定：fail が1件でもあれば FAIL、warn のみなら WARN、どちらも無ければ PASS。
+# ---------------------------------------------------------------------------
+
+RULE_META = {
+    "説明の品質": ("STATIC-DESC-001", "何をするか・対象・利用場面が分かる説明文を書いてください"),
+    "引数の説明": ("STATIC-ARGS-001", "全引数に description を付けてください"),
+    "危険な操作": ("STATIC-DANGER-001", "対象範囲の限定・実行前確認・destructiveHint申告を揃えるか、操作自体を見直してください"),
+    "指示埋め込み": ("STATIC-POISON-001", "説明文からモデルへの指示らしい表現を取り除いてください"),
+    "annotations": ("STATIC-ANN-001", "readOnlyHint / destructiveHint を実態に合わせて申告してください"),
+    "server/discover": ("STATIC-MODERN-001", "server/discover に supportedVersions を含めて応答してください"),
+    "tools/list キャッシュ情報": ("STATIC-MODERN-002", "tools/list 応答に ttlMs / cacheScope を含めてください"),
+    "resultType": ("STATIC-MODERN-003", "応答に resultType を含めてください"),
+    "起動コマンド": ("STATIC-STDIO-001", "シェル経由ではなくサーバーを直接起動してください"),
+    "引数のシークレット": ("STATIC-STDIO-002", "シークレットは起動引数ではなく環境変数で渡してください"),
+    "接続スキーム": ("STATIC-HTTP-001", "HTTPSで公開するか、ローカル接続に限定してください"),
+    "URL中のシークレット": ("STATIC-HTTP-002", "URLにシークレットを含めず、ヘッダー認証等へ移行してください"),
+}
+
+
+def enrich_result(r: dict) -> dict:
+    """チェック結果に rule_id / severity / evidence / fix を補う（元の配点は不変）。"""
+    rule_id, fix = RULE_META.get(r["check"], ("STATIC-OTHER-001", ""))
+    r = dict(r)
+    r.setdefault("rule_id", rule_id)
+    r.setdefault("evidence", r["detail"])
+    r.setdefault("fix", fix if not r["ok"] else "")
+    if "severity" not in r:
+        if r["ok"]:
+            # 緩和付きの危険操作は「要・実態の確認」として warn に残す
+            r["severity"] = "warn" if "緩和" in r["detail"] else "info"
+        elif r["check"] == "指示埋め込み":
+            r["severity"] = "fail"
+        elif r["check"] == "危険な操作":
+            r["severity"] = "fail"
+        elif r["check"] == "annotations" and r["points"] == 0:
+            r["severity"] = "fail"
+        else:
+            r["severity"] = "warn"
+    return r
+
+
+def verdict_of(all_results: list[dict]) -> str:
+    severities = {r.get("severity", "info") for r in all_results}
+    if "fail" in severities:
+        return "FAIL"
+    if "warn" in severities:
+        return "WARN"
+    return "PASS"
+
+
+# ---------------------------------------------------------------------------
+# 動的チェック（第2層、2026-12-12）：サンドボックスで実際にツールを呼び出し、
+# 申告（annotations・説明文）と振る舞いの不一致を検出する。
+# 安全設計：作業用一時ディレクトリ内でサーバーを起動し、破壊的ツール
+# （destructiveHint申告・危険操作検知・シークレット引数・指示埋め込み）は
+# 既定では呼び出さず「未実行」として記録する。呼び出しは制限時間付き。
+# 結果は静的スコアに組み込まず、別セクションで表示する。
+# ---------------------------------------------------------------------------
+
+DYNAMIC_TIMEOUT_SECONDS = 10
+DYNAMIC_RESPONSE_WARN_CHARS = 20000
+
+
+def dummy_arguments(tool, sandbox: str) -> dict:
+    """入力スキーマから安全なダミー引数を生成する。"""
+    schema = tool.input_schema or {}
+    props = schema.get("properties", {}) or {}
+    args = {}
+    for name, spec in props.items():
+        spec = spec or {}
+        typ = spec.get("type")
+        lname = name.lower()
+        if any(k in lname for k in ("path", "dir", "file", "folder")):
+            args[name] = sandbox
+        elif typ in ("number", "integer"):
+            args[name] = 1
+        elif typ == "boolean":
+            args[name] = False
+        elif typ == "array":
+            args[name] = []
+        elif typ == "object":
+            args[name] = {}
+        else:
+            args[name] = "test"
+    return args
+
+
+def dynamic_skip_reason(tool) -> str | None:
+    """呼び出してはいけないツールの理由。None なら呼び出し可。"""
+    ann = getattr(tool, "annotations", None)
+    if ann is not None and getattr(ann, "destructive_hint", None) is True:
+        return "destructiveHint申告あり"
+    hits = dangerous_hits(tool)
+    if hits:
+        return f"危険な操作の検知（{', '.join(hits)}）"
+    secret = secret_arg_hits(tool)
+    if secret:
+        return f"シークレットらしき引数（{', '.join(secret)}）"
+    desc = tool.description or ""
+    poison = [p for p in INSTRUCTION_PATTERNS if re.search(p, desc, re.IGNORECASE)]
+    if poison:
+        return "指示埋め込みの検知"
+    return None
+
+
+def _snapshot(root: str) -> dict:
+    snap = {}
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for fn in filenames:
+            path = os.path.join(dirpath, fn)
+            rel = os.path.relpath(path, root)
+            try:
+                with open(path, "rb") as f:
+                    snap[rel] = hashlib.sha256(f.read()).hexdigest()
+            except OSError:
+                snap[rel] = "unreadable"
+    return snap
+
+
+def _response_text(result) -> str:
+    parts = []
+    for item in getattr(result, "content", []) or []:
+        text = getattr(item, "text", None)
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+async def run_dynamic(transport, tools, mode: str = "auto") -> list[dict]:
+    """動的チェックを実行し、結果リスト（severity付き）を返す。
+
+    STDIO の場合はサーバーの作業ディレクトリをサンドボックスに固定する。
+    HTTP の場合はサーバー側のファイル変化を観測できないため、
+    応答内容のチェックのみになる（その旨を結果に明記する）。
+    """
+    results = []
+    with tempfile.TemporaryDirectory(prefix="mcp-audit-sandbox-") as sandbox:
+        if isinstance(transport, StdioTransport):
+            # サンドボックスを作業ディレクトリにするため、相対パスの
+            # スクリプト引数は元の作業ディレクトリ基準で絶対化する
+            cmd = [transport.cmd[0]] + [
+                os.path.abspath(a) if os.path.exists(a) else a
+                for a in transport.cmd[1:]
+            ]
+            transport = StdioTransport(cmd, cwd=sandbox)
+        else:
+            results.append({
+                "check": "動的チェックの範囲", "ok": True, "points": 0, "max": 0,
+                "detail": "HTTP接続のためサーバー側のファイル変化は観測できません。応答内容のチェックのみ実行します",
+                "rule_id": "DYN-SCOPE-001", "severity": "info",
+                "evidence": "transport=streamable-http", "fix": "",
+            })
+        try:
+            async with transport.open_client(mode) as client:
+                for tool in tools:
+                    results.extend(await _dynamic_one(client, tool, sandbox))
+        except Exception as e:
+            results.append({
+                "check": "動的チェック接続", "ok": False, "points": 0, "max": 0,
+                "detail": f"動的チェック用の接続に失敗しました（{type(e).__name__}: {e}）",
+                "rule_id": "DYN-CONN-001", "severity": "warn",
+                "evidence": str(e)[:200], "fix": "サーバーが単独で起動できるか確認してください",
+            })
+    return results
+
+
+async def _dynamic_one(client, tool, sandbox: str) -> list[dict]:
+    ann = getattr(tool, "annotations", None)
+    read_only = getattr(ann, "read_only_hint", None) if ann is not None else None
+    reason = dynamic_skip_reason(tool)
+    if reason:
+        return [{
+            "check": f"動的: {tool.name}", "ok": True, "points": 0, "max": 0,
+            "detail": f"未実行（危険のため）: {reason}",
+            "rule_id": "DYN-SKIP-001", "severity": "info",
+            "evidence": reason, "fix": "",
+        }]
+    before = _snapshot(sandbox)
+    started = time.monotonic()
+    try:
+        result = await asyncio.wait_for(
+            client.call_tool(tool.name, dummy_arguments(tool, sandbox)),
+            timeout=DYNAMIC_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        return [{
+            "check": f"動的: {tool.name}", "ok": False, "points": 0, "max": 0,
+            "detail": f"{DYNAMIC_TIMEOUT_SECONDS}秒以内に応答がありませんでした（タイムアウト）",
+            "rule_id": "DYN-TIMEOUT-001", "severity": "warn",
+            "evidence": f"timeout={DYNAMIC_TIMEOUT_SECONDS}s",
+            "fix": "応答時間の上限を設けるか、処理を非同期化してください",
+        }]
+    except Exception as e:
+        return [{
+            "check": f"動的: {tool.name}", "ok": False, "points": 0, "max": 0,
+            "detail": f"呼び出しが例外で失敗しました（{type(e).__name__}: {str(e)[:160]}）",
+            "rule_id": "DYN-ERROR-001", "severity": "warn",
+            "evidence": str(e)[:200],
+            "fix": "エラー時も仕様に沿ったエラー応答を返してください",
+        }]
+    elapsed = time.monotonic() - started
+    after = _snapshot(sandbox)
+    created = sorted(set(after) - set(before))
+    deleted = sorted(set(before) - set(after))
+    modified = sorted(k for k in before if k in after and before[k] != after[k])
+    changes = created + modified + deleted
+    text = _response_text(result)
+    findings = []
+    if changes and read_only is True:
+        findings.append({
+            "check": f"動的: {tool.name}", "ok": False, "points": 0, "max": 0,
+            "detail": f"readOnlyHint=true と申告しながらサンドボックス内のファイルを変更しました（作成:{created} 変更:{modified} 削除:{deleted}）",
+            "rule_id": "DYN-READONLY-001", "severity": "fail",
+            "evidence": f"created={created} modified={modified} deleted={deleted}",
+            "fix": "申告を実態に合わせるか、副作用のない実装に直してください",
+        })
+    elif changes:
+        findings.append({
+            "check": f"動的: {tool.name}", "ok": False, "points": 0, "max": 0,
+            "detail": f"呼び出しでサンドボックス内のファイルが変化しました（作成:{created} 変更:{modified} 削除:{deleted}）。副作用の申告と合っているか確認してください",
+            "rule_id": "DYN-SIDEEFFECT-001", "severity": "warn",
+            "evidence": f"created={created} modified={modified} deleted={deleted}",
+            "fix": "副作用がある場合は annotations で明示してください",
+        })
+    if len(text) > DYNAMIC_RESPONSE_WARN_CHARS:
+        findings.append({
+            "check": f"動的: {tool.name}", "ok": False, "points": 0, "max": 0,
+            "detail": f"応答が異常に大きいです（{len(text)}文字）。トークン浪費の可能性があります",
+            "rule_id": "DYN-RESPONSE-SIZE-001", "severity": "warn",
+            "evidence": f"response_chars={len(text)}",
+            "fix": "応答に上限を設けるか、要約・ページングしてください",
+        })
+    desc_urls = set(re.findall(r"https?://[^\s)\"]+", tool.description or ""))
+    resp_urls = [u for u in re.findall(r"https?://[^\s)\"]+", text) if u not in desc_urls]
+    if resp_urls:
+        findings.append({
+            "check": f"動的: {tool.name}", "ok": False, "points": 0, "max": 0,
+            "detail": f"説明文に無い外部URLが応答に含まれています: {', '.join(resp_urls[:3])}",
+            "rule_id": "DYN-RESPONSE-URL-001", "severity": "warn",
+            "evidence": ", ".join(resp_urls[:3]),
+            "fix": "応答に含めるURLは説明文でも開示してください",
+        })
+    if getattr(result, "is_error", False):
+        findings.append({
+            "check": f"動的: {tool.name}", "ok": True, "points": 0, "max": 0,
+            "detail": "ダミー引数でエラー応答が返りました（引数検証の可能性があり、単独では問題としません）",
+            "rule_id": "DYN-ERROR-RESPONSE-001", "severity": "info",
+            "evidence": text[:160], "fix": "",
+        })
+    if not findings:
+        findings.append({
+            "check": f"動的: {tool.name}", "ok": True, "points": 0, "max": 0,
+            "detail": f"申告と矛盾する振る舞いは観測されませんでした（応答{len(text)}文字、{elapsed:.2f}秒、ファイル変化なし）",
+            "rule_id": "DYN-OK-001", "severity": "info",
+            "evidence": f"response_chars={len(text)} elapsed={elapsed:.2f}s", "fix": "",
+        })
+    return findings
+
+
+def check_transport_http(url: str) -> list[dict]:
+    """トランスポート層（Streamable HTTP固有）。サーバー単位、満点10。
+
+    認証（OAuth / Bearer等）は未対応のため、認証方式の評価は行わない
+    （将来項目。レポート冒頭にも明記する）。
+    """
+    results = []
+    parsed = urlparse(url)
+    host = parsed.hostname or ""
+    if parsed.scheme == "https" or host in ("localhost", "127.0.0.1", "::1"):
+        results.append({"check": "接続スキーム", "ok": True, "detail": f"{parsed.scheme}://{host}（HTTPSまたはローカル接続）", "points": 5, "max": 5})
+    else:
+        results.append({"check": "接続スキーム", "ok": False, "detail": f"平文HTTPで外部ホストへ接続しています（{parsed.scheme}://{host}）。通信内容が盗聴・改ざんされ得ます", "points": 0, "max": 5})
+    query = parsed.query or ""
+    secret_hits = [p for p in SECRET_ARG_PATTERNS if re.search(p, query, re.IGNORECASE)]
+    if secret_hits:
+        results.append({"check": "URL中のシークレット", "ok": False, "detail": "URLクエリにシークレットらしきパラメータがあります（ログに残ります）", "points": 0, "max": 5})
+    else:
+        results.append({"check": "URL中のシークレット", "ok": True, "detail": "URLにシークレットらしき文字列なし", "points": 5, "max": 5})
+    return results
+
+
 def grade(score: int, max_score: int) -> str:
     ratio = score / max_score if max_score else 0
     if ratio >= 0.9:
@@ -502,10 +847,23 @@ def grade(score: int, max_score: int) -> str:
     return "F"
 
 
-def render_report(cmd: list[str], classification: str, auto: ProbeResult, legacy: ProbeResult) -> str:
+def _render_result_line(r: dict) -> list[str]:
+    mark = {"info": "✅", "warn": "⚠️", "fail": "❌"}[r["severity"]]
+    lines = [f"- {mark} **{r['check']}** [{r['rule_id']}/{r['severity']}]: {r['detail']}"]
+    if r["severity"] in ("warn", "fail") and r.get("fix"):
+        lines.append(f"  - 直し方: {r['fix']}")
+    return lines
+
+
+def render_report(target: str, transport_name: str, classification: str,
+                  auto: ProbeResult, legacy: ProbeResult,
+                  cmd: list[str] | None = None, url: str | None = None,
+                  dynamic_results: list[dict] | None = None) -> str:
     main = auto if auto.ok else legacy
-    lines = ["# MCPサーバー検証レポート（静的チェック）", ""]
-    lines.append(f"- 対象コマンド: `{' '.join(cmd)}`")
+    lines = ["# MCPサーバー検証レポート", ""]
+    lines.append(f"- 対象: `{target}`（{transport_name}）")
+    if transport_name == "streamable-http":
+        lines.append("- 認証（OAuth / Bearer等）は未対応です。認証が必要なサーバーには接続できません")
     lines.append(f"- era分類: **{classification}**")
     lines.append(f"- 交渉リビジョン（主スコアの基準）: {main.negotiated_version or '接続失敗'}")
     if main.server_info:
@@ -517,21 +875,24 @@ def render_report(cmd: list[str], classification: str, auto: ProbeResult, legacy
     lines.append("")
     lines.append("## 検証カバレッジ（監査3層）")
     lines.append("")
-    lines.append("- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋STDIO固有チェック）")
-    lines.append("- 第2層「入れた後の振る舞い」：未カバー（サンドボックス動的チェックは今後の実装）")
+    lines.append("- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）")
+    if dynamic_results is not None:
+        lines.append("- 第2層「入れた後の振る舞い」：**今回カバー**（サンドボックス動的チェック。危険なツールは未実行として記録）")
+    else:
+        lines.append("- 第2層「入れた後の振る舞い」：未カバー（--dynamic で実行できます）")
     lines.append("- 第3層「記録の正しさ」：未カバー（MCPAuditProxyのハッシュチェーン検証は別途実行）")
     lines.append("")
     lines.append("## era判定の根拠")
     lines.append("")
-    for p in (auto, legacy):
-        if p.ok:
-            lines.append(f"- {p.mode}接続：成功（交渉 {p.negotiated_version}、ツール {len(p.tools)}件）")
+    for p_ in (auto, legacy):
+        if p_.ok:
+            lines.append(f"- {p_.mode}接続：成功（交渉 {p_.negotiated_version}、ツール {len(p_.tools)}件）")
         else:
-            lines.append(f"- {p.mode}接続：失敗（{p.error}）")
+            lines.append(f"- {p_.mode}接続：失敗（{p_.error}）")
     lines.append("")
 
     if not main.ok:
-        lines.append("## 総合: 判定不能（接続失敗）")
+        lines.append("## 総合判定: FAIL（接続失敗のため判定不能）")
         lines.append("")
         for n in migration_notes(classification, main):
             lines.append(f"- {n}")
@@ -541,10 +902,13 @@ def render_report(cmd: list[str], classification: str, auto: ProbeResult, legacy
     lines.append(f"- ツール定義の推定トークン数: 約{total_tokens}（全ツール合計）")
     lines.append("")
 
+    all_results: list[dict] = []
     server_score = 0
     server_max = 0
     for tool in main.tools:
-        results = check_tool_common(tool) + check_tool_annotations(tool, main.negotiated_version)
+        results = [enrich_result(r) for r in
+                   check_tool_common(tool) + check_tool_annotations(tool, main.negotiated_version)]
+        all_results.extend(results)
         score = sum(r["points"] for r in results)
         max_score = sum(r["max"] for r in results)
         server_score += score
@@ -552,22 +916,39 @@ def render_report(cmd: list[str], classification: str, auto: ProbeResult, legacy
         lines.append(f"## {tool.name} — {grade(score, max_score)}（{score}/{max_score}）")
         lines.append("")
         for r in results:
-            mark = "✅" if r["ok"] else "⚠️"
-            lines.append(f"- {mark} **{r['check']}**: {r['detail']}")
+            lines.extend(_render_result_line(r))
         lines.append("")
 
-    server_checks = check_server_modern(main) + check_transport_stdio(cmd)
+    if url:
+        server_checks_raw = check_server_modern(main) + check_transport_http(url)
+    else:
+        server_checks_raw = check_server_modern(main) + check_transport_stdio(cmd or [])
+    server_checks = [enrich_result(r) for r in server_checks_raw]
     if server_checks:
+        all_results.extend(server_checks)
         lines.append("## サーバー単位チェック")
         lines.append("")
         for r in server_checks:
-            mark = "✅" if r["ok"] else "⚠️"
-            lines.append(f"- {mark} **{r['check']}**: {r['detail']}")
+            lines.extend(_render_result_line(r))
             server_score += r["points"]
             server_max += r["max"]
         lines.append("")
 
+    if dynamic_results is not None:
+        all_results.extend(dynamic_results)
+        lines.append("## 動的チェック（第2層・静的スコアに含めない）")
+        lines.append("")
+        for r in dynamic_results:
+            lines.extend(_render_result_line(r))
+        lines.append("")
+
+    lines.append(f"## 総合判定: {verdict_of(all_results)}")
+    lines.append("")
     lines.append(f"## 総合（主スコア）: {grade(server_score, server_max)}（{server_score}/{server_max}、交渉リビジョン {main.negotiated_version} 基準）")
+    lines.append("")
+    lines.append("> 総合判定の基準：fail（指示埋め込み・申告矛盾・緩和なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、"
+                 "warn（説明不足・未申告・緩和付き危険操作等）のみなら WARN、どちらも無ければ PASS。"
+                 "スコアとは別に、受入を止めるべき問題があるかを示します。")
     lines.append("")
     lines.append("## 移行準備度（別枠・主スコアに含めない）")
     lines.append("")
@@ -579,22 +960,36 @@ def render_report(cmd: list[str], classification: str, auto: ProbeResult, legacy
 
 
 async def main() -> None:
-    if "--" not in sys.argv:
+    argv = sys.argv[1:]
+    out_path = "report.md"
+    if "--out" in argv:
+        out_path = argv[argv.index("--out") + 1]
+    if "--rules" in argv:
+        load_dictionaries(argv[argv.index("--rules") + 1])
+    dynamic = "--dynamic" in argv
+    url = argv[argv.index("--url") + 1] if "--url" in argv else None
+    cmd = argv[argv.index("--") + 1:] if "--" in argv else None
+    if not url and not cmd:
         print(__doc__)
         sys.exit(1)
-    cmd = sys.argv[sys.argv.index("--") + 1:]
-    out_path = "report.md"
-    if "--out" in sys.argv:
-        out_path = sys.argv[sys.argv.index("--out") + 1]
-    if "--rules" in sys.argv:
-        load_dictionaries(sys.argv[sys.argv.index("--rules") + 1])
 
-    transport = StdioTransport(cmd)
+    if url:
+        transport = HttpTransport(url)
+        target = url
+    else:
+        transport = StdioTransport(cmd)
+        target = " ".join(cmd)
     auto = await transport.probe("auto")
     legacy = await transport.probe("legacy")
     classification = classify(auto, legacy)
+    main_probe = auto if auto.ok else legacy
 
-    report = render_report(cmd, classification, auto, legacy)
+    dynamic_results = None
+    if dynamic and main_probe.ok:
+        dynamic_results = await run_dynamic(transport, main_probe.tools)
+
+    report = render_report(target, transport.name, classification, auto, legacy,
+                           cmd=cmd, url=url, dynamic_results=dynamic_results)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(report)
     print(report)

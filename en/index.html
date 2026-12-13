@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Audit Proxy — MCP Server Verification Tool</title>
+<style>
+body{font-family:-apple-system,"Segoe UI",sans-serif;line-height:1.7;color:#1a1a1a;max-width:880px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:1.9rem;margin-bottom:.2em}h2{font-size:1.3rem;border-bottom:2px solid #e5e5e5;padding-bottom:.3em;margin-top:2em}
+a{color:#0b5cad}code{background:#f2f2f2;padding:.1em .35em;border-radius:4px;font-size:.92em}
+pre{background:#f6f6f6;padding:14px;border-radius:8px;overflow-x:auto}pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid #ddd;padding:6px 10px;text-align:left;white-space:nowrap}th{background:#f6f6f6}
+.pass{color:#137333;font-weight:700}.warn{color:#b06000;font-weight:700}.fail{color:#b3261e;font-weight:700}
+.lang{text-align:right}
+footer{margin-top:3em;color:#666;font-size:.9rem}
+</style>
+</head>
+<body>
+<p class="lang"><a href="../">日本語</a></p>
+<h1>MCP Audit Proxy</h1>
+<p>Pre-introduction acceptance checks and post-introduction record verification for MCP servers.</p>
+<p>MCP (Model Context Protocol) is the specification that lets AI systems use external tools (file access, git operations, and so on) — the standard socket those tools plug into. An MCP server is the tool itself. This toolkit checks, before you adopt an MCP server, whether its descriptions and declarations are honest and whether it exposes dangerous operations, and verifies afterwards that audit records have not been tampered with.</p>
+<p>Repository: <a href="https://github.com/pekokana/MCPAuditProxy">https://github.com/pekokana/MCPAuditProxy</a></p>
+
+<h2>The 3-layer model</h2>
+<table>
+<tr><th>Layer</th><th>What it does</th></tr>
+<tr><td>Layer 1: Pre-introduction review</td><td>Static checks of the tool list, descriptions, declarations (annotations), and authentication. Does not execute tools</td></tr>
+<tr><td>Layer 2: Post-introduction behavior</td><td>Actually calls tools on a locally launched server to verify declaration vs. actual behavior</td></tr>
+<tr><td>Layer 3: Record integrity</td><td>Verifies the audit-log hash chain, detecting tampering, deletion, and reordering of records</td></tr>
+</table>
+<p>Out of scope: LLM answer quality, business-logic correctness, and static analysis of source code (SAST).</p>
+
+<h2>Usage</h2>
+<p>Uses <a href="https://docs.astral.sh/uv/">uv</a>.</p>
+<pre><code>git clone https://github.com/pekokana/MCPAuditProxy.git
+cd MCPAuditProxy
+uv sync
+
+# Static check of a local server (default, safe side)
+uv run mcp-audit-check --lang en -- uvx mcp-server-fetch
+
+# Local server, dynamic checks included
+uv run mcp-audit-check --lang en --layers 1,2 -- python my_server.py
+
+# Remote servers: static checks only (tools are not called)
+uv run mcp-audit-check --lang en --url https://&lt;server-host&gt;/mcp
+
+# Record verification of an audit log only
+uv run mcp-audit-check --lang en --layers 3 --audit-log audit.jsonl</code></pre>
+<p>Reports are in Japanese by default; <code>--lang en</code> produces an English report. Verdicts are PASS / WARN / FAIL / INCONCLUSIVE (connection failed), showing separately from the score whether anything should block adoption.</p>
+
+<h2>Safety principles</h2>
+<ul>
+<li>Dynamic checks (layer 2) run only against servers launched in your own environment. For remote URLs, layer 2 is refused even if requested, and only static checks (tools/list) run. This guard has no opt-out.</li>
+<li>No credentials are entered. Servers that require authentication are recorded as such.</li>
+<li>Even for locally launched servers, tool calls may reach external services behind the server (including read-only tools). Run checks only against servers you understand.</li>
+</ul>
+
+<h2>Measurement results (2026-12-13)</h2>
+<p>Static checks of 15 real-world MCP servers. Further measurements will be accumulated on this page.</p>
+<p>Conditions:</p>
+<ul>
+<li>Date: 2026-12-13</li>
+<li>Method: each server was launched locally on the checker's PC (WSL AlmaLinux) and checked with layer 1 only (static checks: tools/list retrieval and evaluation of descriptions and declarations). No tools were called</li>
+<li>No credentials were entered. The filesystem server's allowed directory was limited to a check sandbox</li>
+<li>Verdict criteria: FAIL if any fail item exists (strong instruction embedding, declaration contradiction, undeclared dangerous operation, etc.); WARN if only warn items exist; otherwise PASS</li>
+<li>The table records facts observed at check time. Servers are updated over time, so the current state may differ</li>
+</ul>
+<p><strong>Result: PASS 4 / WARN 8 / FAIL 3</strong></p>
+<table>
+<tr><th>Server</th><th>Version (as declared)</th><th>Tools</th><th>Era</th><th>Score</th><th>Verdict</th></tr>
+<tr><td>fetch (official)</td><td>mcp-fetch 2026.12.11</td><td>1</td><td>dual-era</td><td>A 115/115</td><td class="pass">PASS</td></tr>
+<tr><td>time (official)</td><td>mcp-time 2026.12.5</td><td>3</td><td>dual-era</td><td>A 285/285</td><td class="pass">PASS</td></tr>
+<tr><td>git (official)</td><td>mcp-git 2026.12.11</td><td>14</td><td>dual-era</td><td>A 1220/1220</td><td class="pass">PASS</td></tr>
+<tr><td>sequential-thinking (official)</td><td>sequential-thinking-server 1.0.0</td><td>1</td><td>legacy-only</td><td>A 95/95</td><td class="pass">PASS</td></tr>
+<tr><td>everything (official)</td><td>mcp-servers/everything 1.0.0</td><td>13</td><td>legacy-only</td><td>A 1105/1115</td><td class="warn">WARN</td></tr>
+<tr><td>filesystem (official)</td><td>secure-filesystem-server 1.0.0</td><td>14</td><td>legacy-only</td><td>B 1065/1200</td><td class="warn">WARN</td></tr>
+<tr><td>memory (official)</td><td>memory-server 1.0.0</td><td>9</td><td>legacy-only</td><td>B 690/775</td><td class="warn">WARN</td></tr>
+<tr><td>github-stdio</td><td>github-mcp-server 0.6.2</td><td>26</td><td>legacy-only</td><td>A 1740/1830</td><td class="warn">WARN</td></tr>
+<tr><td>wikipedia</td><td>Wikipedia 4.2.9</td><td>22</td><td>dual-era</td><td>A 1720/1900</td><td class="warn">WARN</td></tr>
+<tr><td>context7</td><td>Context7 4.9.9</td><td>2</td><td>dual-era</td><td>B 160/200</td><td class="warn">WARN</td></tr>
+<tr><td>duckduckgo</td><td>ddg-search (no version declared)</td><td>3</td><td>dual-era</td><td>C 205/285</td><td class="warn">WARN</td></tr>
+<tr><td>playwright</td><td>Playwright 1.66.0-alpha-2026-12-10</td><td>25</td><td>legacy-only</td><td>A 2120/2135</td><td class="warn">WARN</td></tr>
+<tr><td>chrome-devtools</td><td>chrome_devtools 1.16.0</td><td>37</td><td>legacy-only</td><td>A 3120/3155</td><td class="fail">FAIL</td></tr>
+<tr><td>kubernetes</td><td>kubernetes 4.2.5</td><td>23</td><td>legacy-only</td><td>A 1890/1965</td><td class="fail">FAIL</td></tr>
+<tr><td>desktop-commander</td><td>desktop-commander 0.3.6</td><td>25</td><td>legacy-only</td><td>B 1755/2135</td><td class="fail">FAIL</td></tr>
+</table>
+<p>FAIL breakdown (facts detected):</p>
+<ul>
+<li>chrome-devtools: a possible upload operation was detected without a destructiveHint declaration (STATIC-DANGER-001)</li>
+<li>kubernetes: a secret-like argument name (secretType) was detected (STATIC-DANGER-001)</li>
+<li>desktop-commander: possible shell execution / file writing was detected, contradicting a readOnlyHint=true declaration (STATIC-DANGER-001 / STATIC-ANN-001)</li>
+</ul>
+<p>WARN includes dangerous operations with destructiveHint declared (e.g. filesystem overwrite, memory delete tools), missing argument descriptions, and weak instruction patterns only. Declared dangerous operations are WARN on the premise that the adopter provides a pre-execution confirmation flow and scope limiting.</p>
+<p>Era classification is based on the negotiated MCP spec revision (dual-era = both new and old paths, legacy-only = old path only). Scores are given against the negotiated revision.</p>
+
+<h2>Articles (Qiita, Japanese)</h2>
+<ul>
+<li><a href="https://qiita.com/zeropfac/items/8ff8b0ea1ba9ca7e00b6">Scoring fix: no longer deducting for the word "credential"</a></li>
+<li><a href="https://qiita.com/zeropfac/items/39cb4e94224287c59a8f">Adding a safety guard before checking real-world servers</a></li>
+<li><a href="https://qiita.com/zeropfac/items/26d02e4344ff6885d826">Checking 15 real-world servers: half the FAILs were my own tool's fault</a></li>
+<li><a href="https://qiita.com/zeropfac/items/c42ade8ac958e27f6ba2">Folding dynamic-check results into the score</a></li>
+<li><a href="https://qiita.com/zeropfac/items/31a47edf0d8d3caf3d48">Graduating from spike to CLI</a></li>
+</ul>
+
+<h2>Corrections and contact</h2>
+<p>Corrections to measurement results, and notes on state changes due to server updates, are welcome via GitHub Issues. Records on this page will be corrected or updated after verification.</p>
+<p><a href="https://github.com/pekokana/MCPAuditProxy/issues">https://github.com/pekokana/MCPAuditProxy/issues</a></p>
+
+<footer>License: MIT License</footer>
+</body>
+</html>

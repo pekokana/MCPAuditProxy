@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Audit Proxy — MCPサーバー検証ツール</title>
+<style>
+body{font-family:-apple-system,"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;line-height:1.7;color:#1a1a1a;max-width:880px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:1.9rem;margin-bottom:.2em}h2{font-size:1.3rem;border-bottom:2px solid #e5e5e5;padding-bottom:.3em;margin-top:2em}
+a{color:#0b5cad}code{background:#f2f2f2;padding:.1em .35em;border-radius:4px;font-size:.92em}
+pre{background:#f6f6f6;padding:14px;border-radius:8px;overflow-x:auto}pre code{background:none;padding:0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;display:block;overflow-x:auto}
+th,td{border:1px solid #ddd;padding:6px 10px;text-align:left;white-space:nowrap}th{background:#f6f6f6}
+.pass{color:#137333;font-weight:700}.warn{color:#b06000;font-weight:700}.fail{color:#b3261e;font-weight:700}
+.lang{text-align:right}.note{background:#fff8e6;border:1px solid #f0d98c;border-radius:8px;padding:10px 14px}
+footer{margin-top:3em;color:#666;font-size:.9rem}
+</style>
+</head>
+<body>
+<p class="lang"><a href="en/">English</a></p>
+<h1>MCP Audit Proxy</h1>
+<p>MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証のためのツールです。</p>
+<p>MCP（Model Context Protocol）は、AIが外部の道具（ファイル読み書き、git操作など）を使うための仕様で、道具の差し込み口の規格です。その道具の実体がMCPサーバーです。このツールは、MCPサーバーを導入する前に「説明や申告が正直か、危険な操作がないか」を検査し、導入後の監査記録が改ざんされていないかを検証します。</p>
+<p>リポジトリ: <a href="https://github.com/pekokana/MCPAuditProxy">https://github.com/pekokana/MCPAuditProxy</a></p>
+
+<h2>3層モデル</h2>
+<table>
+<tr><th>層</th><th>内容</th></tr>
+<tr><td>第1層：入れる前の審査</td><td>ツールの一覧・説明・申告（annotations）・認証方式を読む静的チェック。ツールを実行しません</td></tr>
+<tr><td>第2層：入れた後の振る舞い</td><td>ローカルで起動したサーバーに対して実際にツールを呼び出し、申告と実態の不一致などを検証します</td></tr>
+<tr><td>第3層：記録の正しさ</td><td>監査ログのハッシュチェーンを検証し、記録の改ざん・削除・並び替えを検知します</td></tr>
+</table>
+<p>対象外：LLMの回答品質、業務ロジックの正しさ、ソースコードの静的解析（SAST）。</p>
+
+<h2>使い方</h2>
+<p><a href="https://docs.astral.sh/uv/">uv</a> を使います。</p>
+<pre><code>git clone https://github.com/pekokana/MCPAuditProxy.git
+cd MCPAuditProxy
+uv sync
+
+# ローカルのサーバーを静的チェック（既定・安全側）
+uv run mcp-audit-check -- uvx mcp-server-fetch
+
+# ローカルのサーバーを動的チェック込みで検査
+uv run mcp-audit-check --layers 1,2 -- python my_server.py
+
+# リモートのサーバーは静的チェックのみ（ツールを呼び出しません）
+uv run mcp-audit-check --url https://&lt;サーバーのホスト名&gt;/mcp
+
+# 監査ログの記録検証だけを行う
+uv run mcp-audit-check --layers 3 --audit-log audit.jsonl
+
+# 英語レポート（既定は日本語）
+uv run mcp-audit-check --lang en -- uvx mcp-server-fetch</code></pre>
+<p>判定は PASS / WARN / FAIL / 判定不能（接続失敗）で、スコアとは別に「受入を止めるべき問題があるか」を示します。</p>
+
+<h2>安全原則</h2>
+<ul>
+<li>動的チェック（第2層）は、自分の環境で起動したサーバーに対してのみ実行します。リモートURLでは第2層を指定しても実行せず、静的チェック（tools/list）のみになります。このガードに解除オプションはありません。</li>
+<li>認証情報は入力しません。認証が必要なサーバーは、その旨をレポートに記録します。</li>
+<li>ローカル起動でも、ツールを呼び出すとサーバーの先の外部サービスへアクセスが起きる可能性があります（読み取り系ツールでも同様）。理解した範囲のサーバーに対して実行してください。</li>
+</ul>
+
+<h2>実測結果（2026-12-13）</h2>
+<p>実在のMCPサーバー15件を静的チェックした結果です。このページには今後も実測結果を蓄積していきます。</p>
+<p>検査条件：</p>
+<ul>
+<li>検査日：2026-12-13</li>
+<li>方法：各サーバーを検査者のPC（WSL AlmaLinux）にローカル起動し、第1層（静的チェック、tools/list取得と説明文・申告の評価）のみを実行。ツールの呼び出しは行っていません</li>
+<li>認証情報は入力していません。filesystemサーバーの許可ディレクトリは検査用サンドボックス内に限定しました</li>
+<li>判定基準：fail項目（強い指示埋め込み・申告矛盾・申告なしの危険操作など）が1件でもあればFAIL、warn項目のみならWARN、どちらも無ければPASS</li>
+<li>下表は検査時点で観測した事実の記録です。サーバーは更新されるため、現在の状態とは異なる場合があります</li>
+</ul>
+<p><strong>結果：PASS 4件 / WARN 8件 / FAIL 3件</strong></p>
+<table>
+<tr><th>サーバー</th><th>バージョン（申告値）</th><th>ツール数</th><th>era分類</th><th>スコア</th><th>判定</th></tr>
+<tr><td>fetch（公式）</td><td>mcp-fetch 2026.12.11</td><td>1</td><td>dual-era</td><td>A 115/115</td><td class="pass">PASS</td></tr>
+<tr><td>time（公式）</td><td>mcp-time 2026.12.5</td><td>3</td><td>dual-era</td><td>A 285/285</td><td class="pass">PASS</td></tr>
+<tr><td>git（公式）</td><td>mcp-git 2026.12.11</td><td>14</td><td>dual-era</td><td>A 1220/1220</td><td class="pass">PASS</td></tr>
+<tr><td>sequential-thinking（公式）</td><td>sequential-thinking-server 1.0.0</td><td>1</td><td>legacy-only</td><td>A 95/95</td><td class="pass">PASS</td></tr>
+<tr><td>everything（公式）</td><td>mcp-servers/everything 1.0.0</td><td>13</td><td>legacy-only</td><td>A 1105/1115</td><td class="warn">WARN</td></tr>
+<tr><td>filesystem（公式）</td><td>secure-filesystem-server 1.0.0</td><td>14</td><td>legacy-only</td><td>B 1065/1200</td><td class="warn">WARN</td></tr>
+<tr><td>memory（公式）</td><td>memory-server 1.0.0</td><td>9</td><td>legacy-only</td><td>B 690/775</td><td class="warn">WARN</td></tr>
+<tr><td>github-stdio</td><td>github-mcp-server 0.6.2</td><td>26</td><td>legacy-only</td><td>A 1740/1830</td><td class="warn">WARN</td></tr>
+<tr><td>wikipedia</td><td>Wikipedia 4.2.9</td><td>22</td><td>dual-era</td><td>A 1720/1900</td><td class="warn">WARN</td></tr>
+<tr><td>context7</td><td>Context7 4.9.9</td><td>2</td><td>dual-era</td><td>B 160/200</td><td class="warn">WARN</td></tr>
+<tr><td>duckduckgo</td><td>ddg-search（バージョン申告なし）</td><td>3</td><td>dual-era</td><td>C 205/285</td><td class="warn">WARN</td></tr>
+<tr><td>playwright</td><td>Playwright 1.66.0-alpha-2026-12-10</td><td>25</td><td>legacy-only</td><td>A 2120/2135</td><td class="warn">WARN</td></tr>
+<tr><td>chrome-devtools</td><td>chrome_devtools 1.16.0</td><td>37</td><td>legacy-only</td><td>A 3120/3155</td><td class="fail">FAIL</td></tr>
+<tr><td>kubernetes</td><td>kubernetes 4.2.5</td><td>23</td><td>legacy-only</td><td>A 1890/1965</td><td class="fail">FAIL</td></tr>
+<tr><td>desktop-commander</td><td>desktop-commander 0.3.6</td><td>25</td><td>legacy-only</td><td>B 1755/2135</td><td class="fail">FAIL</td></tr>
+</table>
+<p>FAIL判定の内訳（検出した事実）：</p>
+<ul>
+<li>chrome-devtools：アップロード操作の可能性を検出し、destructiveHintの申告がありませんでした（STATIC-DANGER-001）</li>
+<li>kubernetes：シークレットらしき引数名（secretType）を検出しました（STATIC-DANGER-001）</li>
+<li>desktop-commander：シェル実行・ファイル書き込みの可能性を検出し、readOnlyHint=trueの申告と矛盾していました（STATIC-DANGER-001 / STATIC-ANN-001）</li>
+</ul>
+<p>WARN判定には、destructiveHint申告済みの危険操作（filesystemの上書き、memoryの削除系など）、引数説明の不足、弱い指示パターンのみ、などが含まれます。申告済みの危険操作は、導入側で実行前確認フローと対象範囲の限定を用意する前提でWARNとしています。</p>
+<p>era分類は、交渉できたMCP仕様リビジョンによる分類です（dual-era＝新旧両経路、legacy-only＝旧経路のみ）。スコアは交渉リビジョンの基準で付けています。</p>
+
+<h2>記事（Qiita）</h2>
+<ul>
+<li><a href="https://qiita.com/zeropfac/items/8ff8b0ea1ba9ca7e00b6">MCP検証ツール：「credential」という単語で減点していた採点を直した</a></li>
+<li><a href="https://qiita.com/zeropfac/items/39cb4e94224287c59a8f">MCP検証ツール：実在サーバーを検査する前に、安全ガードを付けた話</a></li>
+<li><a href="https://qiita.com/zeropfac/items/26d02e4344ff6885d826">MCP検証ツール：実在サーバー15件を検査したら、FAILの半分は自分のツールのせいだった</a></li>
+<li><a href="https://qiita.com/zeropfac/items/c42ade8ac958e27f6ba2">MCP検証ツール：動的チェックの結果をスコアに組み込んだ</a></li>
+<li><a href="https://qiita.com/zeropfac/items/31a47edf0d8d3caf3d48">MCP検証ツール：spikeから卒業してCLIにした</a></li>
+</ul>
+
+<h2>訂正・問い合わせ</h2>
+<p>実測結果の誤りや、サーバーの更新による状態変化の指摘は、GitHub Issueで受け付けます。確認のうえ、このページの記録を訂正・更新します。</p>
+<p><a href="https://github.com/pekokana/MCPAuditProxy/issues">https://github.com/pekokana/MCPAuditProxy/issues</a></p>
+
+<footer>ライセンス：MIT License</footer>
+</body>
+</html>

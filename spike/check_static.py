@@ -20,6 +20,10 @@
     127.0.0.1 / ::1 以外）では第2層を指定しても実行せず、警告を出して
     静的チェック（tools/list）のみに落とす。閉じたリモートサービスに
     対してツールを呼び出さないための固定ガード。
+    なお、ローカル起動サーバーでも、ツールを呼び出すとそのサーバーの
+    先にある外部サービスへアクセスが起きる可能性がある（読み取り系
+    ツールでも同様）。動的チェックは、自分が理解した範囲のサーバーに
+    対して実行すること。
     従来の --dynamic は互換として残し、--layers に 2 を追加する意味になる。
 
 やること:
@@ -68,6 +72,15 @@
     ローカル接続ではinfo。接続失敗時は認証なしのinitializeを1回送り、
     401/403とWWW-Authenticateヘッダから認証必須か・方式の示唆を記録する。
     認証情報は入力しない。リモートは静的のみ（tools/listまで）の原則は不変。
+2026-12-13：動的配点組み込み（ロードマップ第3段）。
+  動的チェックの結果を主スコアに組み込んだ。実行したツールごとに
+  30点満点を追加し、検出項目ごとに減点する（readOnly申告違反-30、
+  副作用-15、タイムアウト-15、巨大応答-10、未申告の外部URL-10、
+  呼び出し例外-10。下限0）。危険なため未実行のツールは分母から除く
+  （未実行を満点にすると危険な申告ほど得をするため。担保は静的
+  チェックと総合判定側で行う）。動的を実行しなかった場合（第1層のみ）
+  のスコアは従来どおり不変。レポート冒頭要約と本文に静的／動的の
+  内訳を表示する。配点の根拠は docs/report-grading.md 参照。
 """
 
 import asyncio
@@ -827,11 +840,94 @@ def verdict_of(all_results: list[dict]) -> str:
 # 安全設計：作業用一時ディレクトリ内でサーバーを起動し、破壊的ツール
 # （destructiveHint申告・危険操作検知・シークレット引数・指示埋め込み）は
 # 既定では呼び出さず「未実行」として記録する。呼び出しは制限時間付き。
-# 結果は静的スコアに組み込まず、別セクションで表示する。
+# 注意：ローカル起動でも、ツール呼び出しによりサーバーの先の外部
+# サービスへアクセスが起きる可能性がある（読み取り系でも同様）。
+# 自分が理解した範囲のサーバーに対して実行すること。
+#
+# 配点（2026-12-13、動的配点組み込み）：
+#   実行したツールごとに30点満点を主スコアの分母・分子へ加える。
+#   検出項目ごとに減点し、下限は0（同じツールで複数検出されれば合算）。
+#     DYN-READONLY-001       readOnly申告違反        -30（全損）
+#     DYN-SIDEEFFECT-001     副作用の発生            -15
+#     DYN-TIMEOUT-001        タイムアウト            -15
+#     DYN-RESPONSE-SIZE-001  巨大応答（2万文字超）   -10
+#     DYN-RESPONSE-URL-001   未申告の外部URL         -10
+#     DYN-ERROR-001          呼び出し例外            -10
+#   ダミー引数でのエラー応答（DYN-ERROR-RESPONSE-001）は引数検証の
+#   可能性があるため減点しない。動的チェック自体の接続失敗
+#   （DYN-CONN-001）はサーバー単位で0/30とする。
+#   未実行（危険のため）のツールは分母から除く。未実行を満点にすると
+#   危険な申告ほど得をするためで、担保は静的チェック（危険操作の減点・
+#   FAIL/WARN判定）側で行う。実行件数・未実行件数はレポートに明記する。
+#   静的のツール単位満点85点（共通70＋annotations15）に対して動的30点は
+#   約26%の重み。「説明が立派でも振る舞いが申告と違う」サーバーを
+#   スコアでも落とすための配分で、判定（FAIL/WARN）とは別に効く。
 # ---------------------------------------------------------------------------
 
 DYNAMIC_TIMEOUT_SECONDS = 10
 DYNAMIC_RESPONSE_WARN_CHARS = 20000
+DYNAMIC_TOOL_MAX = 30
+DYNAMIC_DEDUCTIONS = {
+    "DYN-READONLY-001": 30,
+    "DYN-SIDEEFFECT-001": 15,
+    "DYN-TIMEOUT-001": 15,
+    "DYN-RESPONSE-SIZE-001": 10,
+    "DYN-RESPONSE-URL-001": 10,
+    "DYN-ERROR-001": 10,
+}
+
+
+def dynamic_deductions(findings: list[dict]) -> list[tuple[str, int]]:
+    """動的チェック結果（1ツール分）から減点項目 [(rule_id, 減点), ...] を返す。"""
+    return [(r["rule_id"], DYNAMIC_DEDUCTIONS[r["rule_id"]])
+            for r in findings if r.get("rule_id") in DYNAMIC_DEDUCTIONS]
+
+
+def dynamic_tool_points(findings: list[dict]) -> int:
+    """実行したツール1件の動的配点（30点満点、減点合算、下限0）。"""
+    deducted = sum(amount for _rule, amount in dynamic_deductions(findings))
+    return max(0, DYNAMIC_TOOL_MAX - deducted)
+
+
+def _dynamic_score_result(tool, findings: list[dict]) -> dict:
+    """ツール単位の動的配点を表す結果行（severityはinfo固定）。
+
+    FAIL/WARN判定は各検出項目（finding）側で担保済みのため、配点行自体で
+    判定を二重に数えない。points/max の合計が動的スコアになる。
+    """
+    points = dynamic_tool_points(findings)
+    deductions = dynamic_deductions(findings)
+    if deductions:
+        breakdown = "、".join(f"{rule} -{amount}" for rule, amount in deductions)
+        detail = f"動的配点 {points}/{DYNAMIC_TOOL_MAX}（減点: {breakdown}）"
+    else:
+        detail = f"動的配点 {points}/{DYNAMIC_TOOL_MAX}（減点なし）"
+    return {
+        "check": f"動的配点: {tool.name}", "ok": points == DYNAMIC_TOOL_MAX,
+        "points": points, "max": DYNAMIC_TOOL_MAX,
+        "detail": detail, "rule_id": "DYN-SCORE-001", "severity": "info",
+        "evidence": detail, "fix": "", "tool": tool.name,
+    }
+
+
+def dynamic_score_summary(dynamic_results: list[dict] | None) -> dict | None:
+    """動的結果全体の配点集計。未実行は分母に含めない。
+
+    戻り値：{points, max, executed, skipped}
+    executed は配点行（DYN-SCORE-001）の件数、skipped は未実行
+    （DYN-SKIP-001）の件数。接続失敗（DYN-CONN-001、0/30）は
+    points/max にだけ効き、実行件数には数えない。
+    """
+    if dynamic_results is None:
+        return None
+    return {
+        "points": sum(r.get("points", 0) for r in dynamic_results),
+        "max": sum(r.get("max", 0) for r in dynamic_results),
+        "executed": sum(1 for r in dynamic_results
+                        if r.get("rule_id") == "DYN-SCORE-001"),
+        "skipped": sum(1 for r in dynamic_results
+                       if r.get("rule_id") == "DYN-SKIP-001"),
+    }
 
 
 def dummy_arguments(tool, sandbox: str) -> dict:
@@ -928,8 +1024,10 @@ async def run_dynamic(transport, tools, mode: str = "auto") -> list[dict]:
                     results.extend(await _dynamic_one(client, tool, sandbox))
         except Exception as e:
             results.append({
-                "check": "動的チェック接続", "ok": False, "points": 0, "max": 0,
-                "detail": f"動的チェック用の接続に失敗しました（{type(e).__name__}: {e}）",
+                "check": "動的チェック接続", "ok": False,
+                "points": 0, "max": DYNAMIC_TOOL_MAX,
+                "detail": f"動的チェック用の接続に失敗しました（{type(e).__name__}: {e}）。"
+                          f"動的配点 0/{DYNAMIC_TOOL_MAX}（サーバー単位）",
                 "rule_id": "DYN-CONN-001", "severity": "warn",
                 "evidence": str(e)[:200], "fix": "サーバーが単独で起動できるか確認してください",
             })
@@ -937,13 +1035,25 @@ async def run_dynamic(transport, tools, mode: str = "auto") -> list[dict]:
 
 
 async def _dynamic_one(client, tool, sandbox: str) -> list[dict]:
+    """ツール1件の動的チェック結果＋配点行を返す。
+
+    危険なため未実行のツールは配点行を付けず、分母から除く。
+    """
+    findings = await _dynamic_one_findings(client, tool, sandbox)
+    if any(r.get("rule_id") == "DYN-SKIP-001" for r in findings):
+        return findings
+    return findings + [_dynamic_score_result(tool, findings)]
+
+
+async def _dynamic_one_findings(client, tool, sandbox: str) -> list[dict]:
     ann = getattr(tool, "annotations", None)
     read_only = getattr(ann, "read_only_hint", None) if ann is not None else None
     reason = dynamic_skip_reason(tool)
     if reason:
         return [{
             "check": f"動的: {tool.name}", "ok": True, "points": 0, "max": 0,
-            "detail": f"未実行（危険のため）: {reason}",
+            "detail": f"未実行（危険のため）: {reason}。"
+                      "動的配点は対象外（分母に含めない。静的チェックと判定で担保）",
             "rule_id": "DYN-SKIP-001", "severity": "info",
             "evidence": reason, "fix": "",
         }]
@@ -1152,7 +1262,12 @@ def grade(score: int, max_score: int) -> str:
 
 
 def _render_result_line(r: dict) -> list[str]:
-    mark = {"info": "✅", "warn": "⚠️", "fail": "❌"}[r["severity"]]
+    # 動的配点行は判定ではなく内訳表示のため、✅ではなく📊で示す
+    # （0/30でも✅に見える誤解を避ける。severityはinfo固定）
+    if r.get("rule_id") == "DYN-SCORE-001":
+        mark = "📊"
+    else:
+        mark = {"info": "✅", "warn": "⚠️", "fail": "❌"}[r["severity"]]
     lines = [f"- {mark} **{r['check']}** [{r['rule_id']}/{r['severity']}]: {r['detail']}"]
     if r["severity"] in ("warn", "fail") and r.get("fix"):
         lines.append(f"  - 直し方: {r['fix']}")
@@ -1314,12 +1429,19 @@ def run_layer3(audit_log: str) -> list[dict]:
 
 def summary_lines(verdict: str, score_text: str | None, classification: str | None,
                   tool_count: int | None, all_results: list[dict],
-                  max_items: int = 10) -> list[str]:
-    """レポート冒頭の要約（改善点5）：判定・スコア・fail/warn理由を先に出す。"""
+                  max_items: int = 10,
+                  dynamic_line: str | None = None) -> list[str]:
+    """レポート冒頭の要約（改善点5）：判定・スコア・fail/warn理由を先に出す。
+
+    dynamic_line があれば主スコアの直後に動的配点の内訳を出す
+    （2026-12-13、動的配点組み込み）。
+    """
     lines = ["## 要約", ""]
     lines.append(f"- 総合判定: **{verdict}**")
     if score_text:
         lines.append(f"- 主スコア: {score_text}")
+    if dynamic_line:
+        lines.append(f"- {dynamic_line}")
     if classification is not None:
         lines.append(f"- era分類: {classification} / ツール数: {tool_count}")
     for severity, label in (("fail", "fail項目"), ("warn", "warn項目")):
@@ -1330,6 +1452,35 @@ def summary_lines(verdict: str, score_text: str | None, classification: str | No
             lines.append(f"  - {where}{r['check']} [{r['rule_id']}] {r['detail']}")
         if len(items) > max_items:
             lines.append(f"  - …ほか{len(items) - max_items}件（詳細は本文参照）")
+    lines.append("")
+    return lines
+
+
+def _dynamic_section_lines(dynamic_results: list[dict],
+                           scored: bool = True) -> list[str]:
+    """動的チェック節の見出し＋配点内訳＋安全上の注意＋結果行。"""
+    summary = dynamic_score_summary(dynamic_results)
+    if scored:
+        lines = ["## 動的チェック（第2層・主スコアに組み込み）", ""]
+        if summary["max"] > 0:
+            lines.append(
+                f"- 動的配点: {summary['points']}/{summary['max']}"
+                f"（実行{summary['executed']}件×{DYNAMIC_TOOL_MAX}点満点、"
+                f"未実行{summary['skipped']}件は分母対象外）")
+        else:
+            lines.append(
+                f"- 動的配点: 対象外（実行{summary['executed']}件、"
+                f"未実行{summary['skipped']}件は分母対象外のため、"
+                "主スコアは静的のみ）")
+    else:
+        lines = ["## 動的チェック（第2層）", ""]
+    lines.append(
+        "- 注意: ローカル起動でも、ツール呼び出しによりサーバーの先の"
+        "外部サービスへアクセスが起きる可能性があります（読み取り系でも同様）。"
+        "自分が理解した範囲のサーバーに対して実行してください")
+    lines.append("")
+    for r in dynamic_results:
+        lines.extend(_render_result_line(r))
     lines.append("")
     return lines
 
@@ -1372,8 +1523,8 @@ def render_report(target: str, transport_name: str, classification: str,
     # --- 先に全チェック結果を計算し、冒頭要約（改善点5）に使う ---
     tool_sections: list[tuple] = []  # (tool, results, score, max_score)
     all_results: list[dict] = []
-    server_score = 0
-    server_max = 0
+    static_score = 0
+    static_max = 0
     server_checks: list[dict] = []
     if main.ok:
         for tool in main.tools:
@@ -1384,8 +1535,8 @@ def render_report(target: str, transport_name: str, classification: str,
             all_results.extend(results)
             score = sum(r["points"] for r in results)
             max_score = sum(r["max"] for r in results)
-            server_score += score
-            server_max += max_score
+            static_score += score
+            static_max += max_score
             tool_sections.append((tool, results, score, max_score))
         if url:
             server_checks_raw = check_server_modern(main) + check_transport_http(url)
@@ -1395,17 +1546,39 @@ def render_report(target: str, transport_name: str, classification: str,
         if auth_result is not None:
             server_checks.append(auth_result)
         all_results.extend(server_checks)
-        server_score += sum(r["points"] for r in server_checks)
-        server_max += sum(r["max"] for r in server_checks)
+        static_score += sum(r["points"] for r in server_checks)
+        static_max += sum(r["max"] for r in server_checks)
     if dynamic_results is not None:
         all_results.extend(dynamic_results)
     if layer3_results is not None:
         all_results.extend(layer3_results)
 
+    # 動的配点（2026-12-13）：実行したツールごとに30点満点を加える。
+    # 未実行（危険のため）は分母対象外。動的未実行（第1層のみ）や
+    # 全ツール未実行の場合は主スコアは静的のみで、従来どおり不変。
+    dyn = dynamic_score_summary(dynamic_results)
+    dynamic_line = None
     if main.ok:
         verdict = verdict_of(all_results)
-        score_text = (f"{grade(server_score, server_max)}（{server_score}/{server_max}、"
-                      f"交渉リビジョン {main.negotiated_version} 基準）")
+        if dyn is not None and dyn["max"] > 0:
+            combined = static_score + dyn["points"]
+            combined_max = static_max + dyn["max"]
+            score_text = (
+                f"{grade(combined, combined_max)}（{combined}/{combined_max}、"
+                f"静的{static_score}/{static_max}＋動的{dyn['points']}/{dyn['max']}、"
+                f"交渉リビジョン {main.negotiated_version} 基準）")
+            dynamic_line = (
+                f"動的内訳: 実行{dyn['executed']}件・"
+                f"未実行（危険のため）{dyn['skipped']}件"
+                "（未実行は分母対象外、静的チェックと判定で担保）")
+        else:
+            score_text = (f"{grade(static_score, static_max)}（{static_score}/{static_max}、"
+                          f"交渉リビジョン {main.negotiated_version} 基準）")
+            if dyn is not None:
+                dynamic_line = (
+                    f"動的配点: 対象外（実行{dyn['executed']}件・"
+                    f"未実行（危険のため）{dyn['skipped']}件のため、"
+                    "主スコアは静的のみ）")
     else:
         # 接続失敗は「検査して不合格（FAIL）」ではなく「判定不能」として分ける
         verdict = "判定不能（接続失敗）"
@@ -1434,7 +1607,8 @@ def render_report(target: str, transport_name: str, classification: str,
         lines.append(f"- ⚠️ {DICTIONARY_WARNING}")
     lines.append("")
     lines.extend(summary_lines(verdict, score_text, classification,
-                               len(main.tools), all_results))
+                               len(main.tools), all_results,
+                               dynamic_line=dynamic_line))
     if not main.ok:
         lines.append(f"- 推定理由: {connection_failure_reason(auto, legacy, auth_result)}")
         if auth_result is not None:
@@ -1444,7 +1618,7 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append("")
     lines.append("- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）")
     if dynamic_results is not None:
-        lines.append("- 第2層「入れた後の振る舞い」：**今回カバー**（サンドボックス動的チェック。危険なツールは未実行として記録）")
+        lines.append("- 第2層「入れた後の振る舞い」：**今回カバー**（サンドボックス動的チェック。危険なツールは未実行として記録し、動的配点の分母から除く）")
     elif url and not is_local_url(url):
         lines.append("- 第2層「入れた後の振る舞い」：未カバー（リモートのため実行しません。"
                      "ローカルに起動したサーバーに対して --layers 1,2 で実行できます）")
@@ -1481,11 +1655,7 @@ def render_report(target: str, transport_name: str, classification: str,
                 lines.append("```")
                 lines.append("")
         if dynamic_results is not None:
-            lines.append("## 動的チェック（第2層・静的スコアに含めない）")
-            lines.append("")
-            for r in dynamic_results:
-                lines.extend(_render_result_line(r))
-            lines.append("")
+            lines.extend(_dynamic_section_lines(dynamic_results, scored=False))
         if layer3_results is not None:
             lines.append("## 記録検証（第3層・静的スコアに含めない）")
             lines.append("")
@@ -1521,11 +1691,7 @@ def render_report(target: str, transport_name: str, classification: str,
         lines.append("")
 
     if dynamic_results is not None:
-        lines.append("## 動的チェック（第2層・静的スコアに含めない）")
-        lines.append("")
-        for r in dynamic_results:
-            lines.extend(_render_result_line(r))
-        lines.append("")
+        lines.extend(_dynamic_section_lines(dynamic_results, scored=True))
 
     if layer3_results is not None:
         lines.append("## 記録検証（第3層・静的スコアに含めない）")
@@ -1538,10 +1704,26 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append("")
     lines.append(f"## 総合（主スコア）: {score_text}")
     lines.append("")
-    lines.append("> 総合判定の基準：fail（強い指示埋め込み・申告矛盾・申告なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、"
-                 "warn（説明不足・未申告・destructiveHint申告済みの危険操作・弱い指示パターンのみ・認証なしで接続可能なリモート等）のみなら WARN、どちらも無ければ PASS。"
-                 "接続失敗はFAILではなく「判定不能」とします。"
-                 "スコアとは別に、受入を止めるべき問題があるかを示します。")
+    if dyn is not None and dyn["max"] > 0:
+        lines.append(f"- 静的スコア: {static_score}/{static_max}")
+        lines.append(f"- 動的スコア: {dyn['points']}/{dyn['max']}"
+                     f"（実行{dyn['executed']}件×{DYNAMIC_TOOL_MAX}点満点、"
+                     f"未実行{dyn['skipped']}件は分母対象外）")
+        lines.append("")
+    elif dyn is not None:
+        lines.append(f"- 動的配点: 対象外（実行{dyn['executed']}件・"
+                     f"未実行{dyn['skipped']}件のため、主スコアは静的のみ）")
+        lines.append("")
+    criteria = ("> 総合判定の基準：fail（強い指示埋め込み・申告矛盾・申告なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、"
+                "warn（説明不足・未申告・destructiveHint申告済みの危険操作・弱い指示パターンのみ・認証なしで接続可能なリモート等）のみなら WARN、どちらも無ければ PASS。"
+                "接続失敗はFAILではなく「判定不能」とします。"
+                "スコアとは別に、受入を止めるべき問題があるかを示します。")
+    if dynamic_results is not None:
+        criteria += ("動的配点は実行したツールごとに30点満点で主スコアに加え、"
+                     "危険なため未実行のツールは分母から除きます"
+                     "（readOnly申告違反-30、副作用・タイムアウト-15、"
+                     "巨大応答・未申告URL・呼び出し例外-10）。")
+    lines.append(criteria)
     lines.append("")
     lines.append("## 移行準備度（別枠・主スコアに含めない）")
     lines.append("")

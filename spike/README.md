@@ -144,7 +144,7 @@ python check_static.py --out reports/report_attack.md -- python attack_server.py
 # 動的チェック：サンドボックス（一時ディレクトリ）で実際にツールを呼ぶ
 python check_static.py --dynamic --out reports/report_dynamic_mismatch.md -- python dynamic_mismatch_server.py
 
-# Streamable HTTP：URL指定で接続（認証 OAuth/Bearer は未対応）
+# Streamable HTTP：URL指定で接続（認証情報は入力しない。認証方式は評価して記録）
 python http_server.py 8765 &
 python check_static.py --url http://127.0.0.1:8765/mcp --out reports/report_http.md
 python check_static.py --dynamic --url http://127.0.0.1:8765/mcp --out reports/report_http_dynamic.md
@@ -158,7 +158,7 @@ python check_static.py --dynamic --url http://127.0.0.1:8765/mcp --out reports/r
   異常に大きい応答（warn）、説明文に無い外部URLが応答に含まれる（warn）、
   タイムアウト（warn）。結果は静的スコアに組み込まず別セクションで表示する。
 - HTTP接続ではサーバー側のファイル変化を観測できないため、応答内容の
-  チェックのみになる（レポートに明記）。認証方式の評価は将来項目。
+  チェックのみになる（レポートに明記）。認証方式の評価は下記参照。
 - レポート格上げ：各結果に rule_id / severity（info/warn/fail）/ evidence /
   fix（直し方）を付け、スコアとは別に総合判定 PASS / WARN / FAIL を出す。
   基準の根拠は `../docs/report-grading.md` を参照。
@@ -258,3 +258,26 @@ legacy-only B（85/95）WARN、modern-only A（115/115）PASS、
 benign A（445/455）WARN、attack C（300/455）FAIL、
 dynamic_mismatch は静的 A（455/455）PASS・動的 FAIL と、すべて不変。
 pytest 85 passed（既存66＋新規19）。
+
+## 接続失敗の分離・冒頭要約・認証方式評価（2026-12-13追加）
+
+- 接続失敗は総合判定「判定不能（接続失敗）」として FAIL と分ける。
+  サーバーのstderr末尾をレポートに転記し、APIキー必須らしい文言が
+  あれば推定理由として冒頭に出す。終了コードは判定不能=3、
+  PASS/WARN/FAIL=0（レポート生成成功）、使い方エラー=2、
+  第3層のみの検証失敗=1。
+- レポート冒頭に要約（総合判定・主スコア・era・ツール数・
+  fail/warn項目の一覧）を置く。詳細は本文のまま。
+- 認証方式評価（STATIC-AUTH-001、配点0で既存スコア不変）：
+  認証情報は入力しない。認証なしで接続できればその旨を記録し、
+  リモートURLでは WARN、ローカル接続では info。接続失敗時は
+  認証なしの initialize を1回送り、401/403とWWW-Authenticate
+  ヘッダから「認証必須」と方式の示唆（Bearer/OAuth等）を記録する
+  （静的チェック自体は判定不能になる）。
+
+```bash
+# 認証必須サーバーの確認用（401を返す簡易サーバー、127.0.0.1専用）
+python auth_required_server.py 8766 &
+python check_static.py --url http://127.0.0.1:8766/mcp --out reports/report_auth_required.md
+# → 総合判定: 判定不能（接続失敗）、認証評価: 認証必須（HTTP 401、Bearer/OAuth系の示唆あり）、終了コード3
+```

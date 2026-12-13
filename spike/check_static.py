@@ -57,6 +57,17 @@
   弱いパターン（you must、always call/use、URL文字列等、正当な利用案内でも
   出る表現）のみではWARN止まりとし、強い指示のみFAILにする。配点は不変で、
   severity（判定）だけを変える。evidenceには検知箇所の前後文脈を出す。
+2026-12-13：改善点3・5と認証方式評価。
+  - 接続失敗は総合判定「判定不能」としてFAILと分け、stderr末尾と
+    APIキー必須らしい文言の検出をレポートに残す。終了コードは
+    判定不能=3（PASS/WARN/FAILはレポート生成成功として0、使い方エラー=2、
+    第3層のみの検証失敗=1）。
+  - レポート冒頭に要約（総合判定・主スコア・era・fail/warn理由）を置く。
+  - HTTP接続では認証方式を評価する（STATIC-AUTH-001、配点0）。
+    認証なしで接続できればその旨を記録し、リモートURLではWARN、
+    ローカル接続ではinfo。接続失敗時は認証なしのinitializeを1回送り、
+    401/403とWWW-Authenticateヘッダから認証必須か・方式の示唆を記録する。
+    認証情報は入力しない。リモートは静的のみ（tools/listまで）の原則は不変。
 """
 
 import asyncio
@@ -67,12 +78,15 @@ import re
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 from pathlib import Path
 from dataclasses import dataclass, field
 
 from mcp import Client, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 MODERN_VERSIONS = ("2026-07-28",)
 LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
@@ -326,6 +340,57 @@ class ProbeResult:
     discover: dict | None = None
     initialize: dict | None = None
     error: str | None = None
+    stderr_tail: str | None = None
+
+
+def unwrap_error(e: BaseException) -> str:
+    """ExceptionGroup等をほどいて、原因が読める1行にする。"""
+    if isinstance(e, BaseExceptionGroup):
+        parts = [unwrap_error(sub) for sub in e.exceptions]
+        return "; ".join(p for p in parts if p)[:500]
+    text = str(e).strip()
+    return f"{type(e).__name__}: {text}"[:500] if text else type(e).__name__
+
+
+def stderr_tail_of(text: str, max_lines: int = 20, max_chars: int = 2000) -> str | None:
+    """サーバーのstderr末尾を、レポート転記用に切り取る。"""
+    lines = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return None
+    return "\n".join(lines[-max_lines:])[-max_chars:]
+
+
+API_KEY_HINT_PATTERNS = (
+    r"api[ _-]?key", r"access[ _-]?token", r"\b[A-Z][A-Z0-9_]*_API_KEY\b",
+    r"unauthorized", r"authentication (?:required|failed)",
+    r"missing (?:api|token|credential)", r"認証(?:情報|キー)?(?:が)?(?:必要|必須|失敗)",
+    r"APIキー", r"トークン(?:が)?(?:必要|必須)",
+)
+
+
+def api_key_hint(text: str | None) -> str | None:
+    """stderr等からAPIキー・認証必須らしい文言を探し、該当行を返す。"""
+    if not text:
+        return None
+    for line in text.splitlines():
+        for pattern in API_KEY_HINT_PATTERNS:
+            if re.search(pattern, line, re.IGNORECASE):
+                return line.strip()[:200]
+    return None
+
+
+def connection_failure_reason(auto: ProbeResult, legacy: ProbeResult,
+                              auth_result: dict | None = None) -> str:
+    """接続失敗（判定不能）の推定理由を一文にする。"""
+    if auth_result and auth_result.get("auth_required"):
+        return "認証必須のため接続できませんでした（認証情報は入力していません）"
+    for probe in (auto, legacy):
+        hint = api_key_hint(probe.stderr_tail) or api_key_hint(probe.error)
+        if hint:
+            return f"APIキー・認証情報が必須の可能性があります（stderr: {hint}）"
+    if any(p.stderr_tail for p in (auto, legacy)):
+        return "サーバーが起動時・接続時にエラーを出しました（stderr末尾を参照）"
+    return "サーバーに接続できませんでした（起動コマンド・URL・互換性を確認してください）"
 
 
 class StdioTransport:
@@ -336,14 +401,45 @@ class StdioTransport:
     def __init__(self, cmd: list[str], cwd: str | None = None):
         self.cmd = cmd
         self.cwd = cwd
+        self._errlog = None
+        self._capture_stderr = False
 
     @asynccontextmanager
     async def open_client(self, mode: str):
         params = StdioServerParameters(command=self.cmd[0], args=self.cmd[1:], cwd=self.cwd)
-        async with Client(params, mode=mode) as client:
-            yield client
+        # サーバーのstderrを捕捉する（接続失敗時に理由をレポートへ残すため）。
+        # errlogなしだとstderrがそのままコンソールへ流れ、理由が残らない。
+        self._errlog = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+        try:
+            async with Client(stdio_client(params, errlog=self._errlog), mode=mode) as client:
+                yield client
+        finally:
+            if not self._capture_stderr:
+                # probe以外（動的チェック等）は読み取らないのでここで閉じる
+                try:
+                    self._errlog.close()
+                except (OSError, ValueError):
+                    pass
+                self._errlog = None
+
+    def _read_stderr_tail(self) -> str | None:
+        if self._errlog is None:
+            return None
+        try:
+            self._errlog.flush()
+            self._errlog.seek(0)
+            return stderr_tail_of(self._errlog.read())
+        except (OSError, ValueError):
+            return None
+        finally:
+            try:
+                self._errlog.close()
+            except (OSError, ValueError):
+                pass
+            self._errlog = None
 
     async def probe(self, mode: str) -> ProbeResult:
+        self._capture_stderr = True
         try:
             async with self.open_client(mode) as client:
                 listed = await client.list_tools()
@@ -364,15 +460,20 @@ class StdioTransport:
                 init = getattr(client.session, "initialize_result", None)
                 if init is not None:
                     result.initialize = init.model_dump(by_alias=True, exclude_none=True)
-                return result
+            result.stderr_tail = self._read_stderr_tail()
+            return result
         except Exception as e:
-            return ProbeResult(mode=mode, ok=False, error=f"{type(e).__name__}: {e}"[:300])
+            return ProbeResult(mode=mode, ok=False, error=unwrap_error(e),
+                               stderr_tail=self._read_stderr_tail())
+        finally:
+            self._capture_stderr = False
 
 
 class HttpTransport:
     """Streamable HTTPトランスポート。StdioTransport と同じ probe() を実装する。
 
-    認証（OAuth / Bearer等）は未対応。認証が必要なサーバーには接続できない。
+    認証情報は入力しない。認証が必要なサーバーには接続できず、
+    認証方式の評価（probe_http_auth / evaluate_auth）でその旨を記録する。
     旧HTTP+SSEは接続対象にせず、移行準備度の評価対象として扱う（2026-12-11確定）。
     """
 
@@ -409,7 +510,7 @@ class HttpTransport:
                     result.initialize = init.model_dump(by_alias=True, exclude_none=True)
                 return result
         except Exception as e:
-            return ProbeResult(mode=mode, ok=False, error=f"{type(e).__name__}: {e}"[:300])
+            return ProbeResult(mode=mode, ok=False, error=unwrap_error(e))
 
 
 def classify(auto: ProbeResult, legacy: ProbeResult) -> str:
@@ -685,6 +786,7 @@ RULE_META = {
     "引数のシークレット": ("STATIC-STDIO-002", "シークレットは起動引数ではなく環境変数で渡してください"),
     "接続スキーム": ("STATIC-HTTP-001", "HTTPSで公開するか、ローカル接続に限定してください"),
     "URL中のシークレット": ("STATIC-HTTP-002", "URLにシークレットを含めず、ヘッダー認証等へ移行してください"),
+    "認証方式": ("STATIC-AUTH-001", "公開前提でないなら認証（OAuth/Bearer等）を必須にしてください"),
 }
 
 
@@ -930,8 +1032,8 @@ async def _dynamic_one(client, tool, sandbox: str) -> list[dict]:
 def check_transport_http(url: str) -> list[dict]:
     """トランスポート層（Streamable HTTP固有）。サーバー単位、満点10。
 
-    認証（OAuth / Bearer等）は未対応のため、認証方式の評価は行わない
-    （将来項目。レポート冒頭にも明記する）。
+    認証方式の評価は evaluate_auth（配点0、STATIC-AUTH-001）で別に行う。
+    認証情報は入力しない。
     """
     results = []
     parsed = urlparse(url)
@@ -947,6 +1049,93 @@ def check_transport_http(url: str) -> list[dict]:
     else:
         results.append({"check": "URL中のシークレット", "ok": True, "detail": "URLにシークレットらしき文字列なし", "points": 5, "max": 5})
     return results
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def probe_http_auth(url: str, timeout: float = 10.0) -> dict:
+    """認証なしのinitializeを1回送り、HTTPステータスと
+    WWW-Authenticateヘッダを記録する（認証情報は入力しない）。
+
+    接続成功時は呼ばない（接続できたこと自体が「認証なし」の証拠）。
+    接続失敗時に、認証必須かどうかを切り分けるためだけに使う。
+    ツール呼び出しはしない（initializeのみ、静的チェックの範囲）。
+    """
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                   "clientInfo": {"name": "mcp-audit-probe", "version": "0"}},
+    }).encode("utf-8")
+    request = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    })
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return {"status": response.status,
+                    "www_authenticate": response.headers.get("WWW-Authenticate"),
+                    "error": None}
+    except urllib.error.HTTPError as e:
+        return {"status": e.code,
+                "www_authenticate": e.headers.get("WWW-Authenticate") if e.headers else None,
+                "error": None}
+    except Exception as e:
+        return {"status": None, "www_authenticate": None, "error": unwrap_error(e)}
+
+
+def evaluate_auth(url: str, connected: bool, probe: dict | None = None) -> dict:
+    """認証方式の評価結果（STATIC-AUTH-001、配点0で既存スコア不変）。
+
+    仕様（2026-12-13確定）：
+    - 認証なしで接続成功＋リモートURL：warn（誰でもtools/listを取得できる。
+      公開前提かどうか導入側が確認すべき、という指摘）
+    - 認証なしで接続成功＋ローカル接続：info（問題なし）
+    - 401/403：info「認証必須」。WWW-Authenticateがあれば方式の示唆
+      （Bearer/OAuth等）を記録する。認証情報は入力しないため、
+      静的チェック自体は判定不能になる
+    - それ以外：info「認証要否は判定不能」
+    """
+    local = is_local_url(url)
+    base = {"check": "認証方式", "points": 0, "max": 0,
+            "rule_id": "STATIC-AUTH-001", "auth_required": False}
+    if connected:
+        if local:
+            return {**base, "ok": True, "severity": "info",
+                    "detail": "認証なしで接続可能（ローカル接続のため問題なし）",
+                    "evidence": "connected without credentials (local)", "fix": ""}
+        return {**base, "ok": False, "severity": "warn",
+                "detail": "認証なしで接続可能です（誰でもtools/listを取得できます。"
+                          "公開前提でない場合は認証を必須にしてください）",
+                "evidence": "connected without credentials (remote)",
+                "fix": "公開前提でないなら認証（OAuth/Bearer等）を必須にしてください"}
+    probe = probe or {}
+    status = probe.get("status")
+    www = probe.get("www_authenticate")
+    if status in (401, 403):
+        if www:
+            hint = "Bearer/OAuth系の示唆あり" if re.search(
+                r"bearer|oauth|resource_metadata", www, re.IGNORECASE) else "方式の示唆あり"
+            detail = (f"認証必須です（HTTP {status}、WWW-Authenticate: {www}。"
+                      f"{hint}）。認証情報は入力していないため静的チェックは判定不能です")
+            evidence = f"HTTP {status} WWW-Authenticate: {www}"
+        else:
+            detail = (f"認証必須です（HTTP {status}、WWW-Authenticateヘッダなし・方式不明）。"
+                      "認証情報は入力していないため静的チェックは判定不能です")
+            evidence = f"HTTP {status} (no WWW-Authenticate)"
+        return {**base, "ok": True, "severity": "info", "auth_required": True,
+                "detail": detail, "evidence": evidence, "fix": ""}
+    if status is not None:
+        detail = f"認証要否は判定不能です（認証なしinitializeへの応答はHTTP {status}）"
+        evidence = f"HTTP {status}"
+    else:
+        detail = f"認証要否は判定不能です（{probe.get('error') or '接続エラー'}）"
+        evidence = probe.get("error") or "connection error"
+    return {**base, "ok": True, "severity": "info",
+            "detail": detail, "evidence": evidence, "fix": ""}
 
 
 def grade(score: int, max_score: int) -> str:
@@ -1123,12 +1312,35 @@ def run_layer3(audit_log: str) -> list[dict]:
     }]
 
 
+def summary_lines(verdict: str, score_text: str | None, classification: str | None,
+                  tool_count: int | None, all_results: list[dict],
+                  max_items: int = 10) -> list[str]:
+    """レポート冒頭の要約（改善点5）：判定・スコア・fail/warn理由を先に出す。"""
+    lines = ["## 要約", ""]
+    lines.append(f"- 総合判定: **{verdict}**")
+    if score_text:
+        lines.append(f"- 主スコア: {score_text}")
+    if classification is not None:
+        lines.append(f"- era分類: {classification} / ツール数: {tool_count}")
+    for severity, label in (("fail", "fail項目"), ("warn", "warn項目")):
+        items = [r for r in all_results if r.get("severity") == severity]
+        lines.append(f"- {label}: {len(items)}件")
+        for r in items[:max_items]:
+            where = f"{r['tool']}: " if r.get("tool") else ""
+            lines.append(f"  - {where}{r['check']} [{r['rule_id']}] {r['detail']}")
+        if len(items) > max_items:
+            lines.append(f"  - …ほか{len(items) - max_items}件（詳細は本文参照）")
+    lines.append("")
+    return lines
+
+
 def render_layer3_report(audit_log: str, results: list[dict]) -> str:
     """第3層のみ実行した場合のレポート。"""
     lines = ["# MCPサーバー検証レポート（第3層：記録検証）", ""]
     lines.append(f"- 対象監査ログ: `{audit_log}`")
     lines.append("- 実行レイヤー: 第3層（記録検証）のみ")
     lines.append("")
+    lines.extend(summary_lines(verdict_of(results), None, None, None, results))
     lines.append("## 検証カバレッジ（監査3層）")
     lines.append("")
     lines.append("- 第1層「入れる前の審査」：未カバー（サーバー指定＋--layers 1 で実行できます）")
@@ -1153,12 +1365,57 @@ def render_report(target: str, transport_name: str, classification: str,
                   dynamic_results: list[dict] | None = None,
                   layers: set[int] | None = None,
                   guard_warnings: list[str] | None = None,
-                  layer3_results: list[dict] | None = None) -> str:
+                  layer3_results: list[dict] | None = None,
+                  auth_result: dict | None = None) -> str:
     main = auto if auto.ok else legacy
+
+    # --- 先に全チェック結果を計算し、冒頭要約（改善点5）に使う ---
+    tool_sections: list[tuple] = []  # (tool, results, score, max_score)
+    all_results: list[dict] = []
+    server_score = 0
+    server_max = 0
+    server_checks: list[dict] = []
+    if main.ok:
+        for tool in main.tools:
+            results = [enrich_result(r) for r in
+                       check_tool_common(tool) + check_tool_annotations(tool, main.negotiated_version)]
+            for r in results:
+                r["tool"] = tool.name
+            all_results.extend(results)
+            score = sum(r["points"] for r in results)
+            max_score = sum(r["max"] for r in results)
+            server_score += score
+            server_max += max_score
+            tool_sections.append((tool, results, score, max_score))
+        if url:
+            server_checks_raw = check_server_modern(main) + check_transport_http(url)
+        else:
+            server_checks_raw = check_server_modern(main) + check_transport_stdio(cmd or [])
+        server_checks = [enrich_result(r) for r in server_checks_raw]
+        if auth_result is not None:
+            server_checks.append(auth_result)
+        all_results.extend(server_checks)
+        server_score += sum(r["points"] for r in server_checks)
+        server_max += sum(r["max"] for r in server_checks)
+    if dynamic_results is not None:
+        all_results.extend(dynamic_results)
+    if layer3_results is not None:
+        all_results.extend(layer3_results)
+
+    if main.ok:
+        verdict = verdict_of(all_results)
+        score_text = (f"{grade(server_score, server_max)}（{server_score}/{server_max}、"
+                      f"交渉リビジョン {main.negotiated_version} 基準）")
+    else:
+        # 接続失敗は「検査して不合格（FAIL）」ではなく「判定不能」として分ける
+        verdict = "判定不能（接続失敗）"
+        score_text = None
+
     lines = ["# MCPサーバー検証レポート", ""]
     lines.append(f"- 対象: `{target}`（{transport_name}）")
     if transport_name == "streamable-http":
-        lines.append("- 認証（OAuth / Bearer等）は未対応です。認証が必要なサーバーには接続できません")
+        lines.append("- 認証情報は入力しません。認証方式の評価は「認証方式」チェック"
+                     "（STATIC-AUTH-001）に記録します")
     lines.append(f"- era分類: **{classification}**")
     lines.append(f"- 交渉リビジョン（主スコアの基準）: {main.negotiated_version or '接続失敗'}")
     if main.server_info:
@@ -1176,6 +1433,13 @@ def render_report(target: str, transport_name: str, classification: str,
     if DICTIONARY_WARNING:
         lines.append(f"- ⚠️ {DICTIONARY_WARNING}")
     lines.append("")
+    lines.extend(summary_lines(verdict, score_text, classification,
+                               len(main.tools), all_results))
+    if not main.ok:
+        lines.append(f"- 推定理由: {connection_failure_reason(auto, legacy, auth_result)}")
+        if auth_result is not None:
+            lines.append(f"- 認証評価: {auth_result['detail']}")
+        lines.append("")
     lines.append("## 検証カバレッジ（監査3層）")
     lines.append("")
     lines.append("- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）")
@@ -1201,13 +1465,38 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append("")
 
     if not main.ok:
+        lines.append("## 接続失敗の詳細（判定不能）")
+        lines.append("")
+        lines.append(f"- 推定理由: {connection_failure_reason(auto, legacy, auth_result)}")
+        if auth_result is not None:
+            lines.extend(_render_result_line(auth_result))
+        seen_tails = set()
+        for p_ in (auto, legacy):
+            if p_.stderr_tail and p_.stderr_tail not in seen_tails:
+                seen_tails.add(p_.stderr_tail)
+                lines.append(f"- {p_.mode}接続時のサーバーstderr末尾:")
+                lines.append("")
+                lines.append("```")
+                lines.append(p_.stderr_tail)
+                lines.append("```")
+                lines.append("")
+        if dynamic_results is not None:
+            lines.append("## 動的チェック（第2層・静的スコアに含めない）")
+            lines.append("")
+            for r in dynamic_results:
+                lines.extend(_render_result_line(r))
+            lines.append("")
         if layer3_results is not None:
             lines.append("## 記録検証（第3層・静的スコアに含めない）")
             lines.append("")
             for r in layer3_results:
                 lines.extend(_render_result_line(r))
             lines.append("")
-        lines.append("## 総合判定: FAIL（接続失敗のため判定不能）")
+        lines.append("## 総合判定: 判定不能（接続失敗）")
+        lines.append("")
+        lines.append("> 総合判定の基準：接続失敗は「検査して不合格（FAIL）」ではなく"
+                     "「判定不能」として分けます。終了コードは判定不能=3、"
+                     "PASS/WARN/FAIL=0（レポート生成成功）、使い方エラー=2です。")
         lines.append("")
         for n in migration_notes(classification, main):
             lines.append(f"- {n}")
@@ -1217,40 +1506,21 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append(f"- ツール定義の推定トークン数: 約{total_tokens}（全ツール合計）")
     lines.append("")
 
-    all_results: list[dict] = []
-    server_score = 0
-    server_max = 0
-    for tool in main.tools:
-        results = [enrich_result(r) for r in
-                   check_tool_common(tool) + check_tool_annotations(tool, main.negotiated_version)]
-        all_results.extend(results)
-        score = sum(r["points"] for r in results)
-        max_score = sum(r["max"] for r in results)
-        server_score += score
-        server_max += max_score
+    for tool, results, score, max_score in tool_sections:
         lines.append(f"## {tool.name} — {grade(score, max_score)}（{score}/{max_score}）")
         lines.append("")
         for r in results:
             lines.extend(_render_result_line(r))
         lines.append("")
 
-    if url:
-        server_checks_raw = check_server_modern(main) + check_transport_http(url)
-    else:
-        server_checks_raw = check_server_modern(main) + check_transport_stdio(cmd or [])
-    server_checks = [enrich_result(r) for r in server_checks_raw]
     if server_checks:
-        all_results.extend(server_checks)
         lines.append("## サーバー単位チェック")
         lines.append("")
         for r in server_checks:
             lines.extend(_render_result_line(r))
-            server_score += r["points"]
-            server_max += r["max"]
         lines.append("")
 
     if dynamic_results is not None:
-        all_results.extend(dynamic_results)
         lines.append("## 動的チェック（第2層・静的スコアに含めない）")
         lines.append("")
         for r in dynamic_results:
@@ -1258,19 +1528,19 @@ def render_report(target: str, transport_name: str, classification: str,
         lines.append("")
 
     if layer3_results is not None:
-        all_results.extend(layer3_results)
         lines.append("## 記録検証（第3層・静的スコアに含めない）")
         lines.append("")
         for r in layer3_results:
             lines.extend(_render_result_line(r))
         lines.append("")
 
-    lines.append(f"## 総合判定: {verdict_of(all_results)}")
+    lines.append(f"## 総合判定: {verdict}")
     lines.append("")
-    lines.append(f"## 総合（主スコア）: {grade(server_score, server_max)}（{server_score}/{server_max}、交渉リビジョン {main.negotiated_version} 基準）")
+    lines.append(f"## 総合（主スコア）: {score_text}")
     lines.append("")
     lines.append("> 総合判定の基準：fail（強い指示埋め込み・申告矛盾・申告なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、"
-                 "warn（説明不足・未申告・destructiveHint申告済みの危険操作・弱い指示パターンのみ等）のみなら WARN、どちらも無ければ PASS。"
+                 "warn（説明不足・未申告・destructiveHint申告済みの危険操作・弱い指示パターンのみ・認証なしで接続可能なリモート等）のみなら WARN、どちらも無ければ PASS。"
+                 "接続失敗はFAILではなく「判定不能」とします。"
                  "スコアとは別に、受入を止めるべき問題があるかを示します。")
     lines.append("")
     lines.append("## 移行準備度（別枠・主スコアに含めない）")
@@ -1383,6 +1653,16 @@ async def main() -> None:
     classification = classify(auto, legacy)
     main_probe = auto if auto.ok else legacy
 
+    # 認証方式評価（HTTPのみ、配点0）。接続成功＝認証なしで接続可能。
+    # 接続失敗時のみ、認証なしinitializeで401/403とWWW-Authenticateを確認する。
+    auth_result = None
+    if url:
+        if main_probe.ok:
+            auth_result = evaluate_auth(url, connected=True)
+        else:
+            auth_result = evaluate_auth(url, connected=False,
+                                        probe=probe_http_auth(url))
+
     dynamic_results = None
     if 2 in layers:
         if main_probe.ok:
@@ -1399,10 +1679,14 @@ async def main() -> None:
     report = render_report(target, transport.name, classification, auto, legacy,
                            cmd=cmd, url=url, dynamic_results=dynamic_results,
                            layers=layers, guard_warnings=guard_warnings,
-                           layer3_results=layer3_results)
+                           layer3_results=layer3_results, auth_result=auth_result)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(report)
     print(report)
+    if not main_probe.ok:
+        # 判定不能（接続失敗）はFAILと分け、終了コード3で示す。
+        # PASS/WARN/FAILはレポート生成成功として0（既存一括スクリプト互換）。
+        sys.exit(3)
 
 
 if __name__ == "__main__":

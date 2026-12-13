@@ -1,4 +1,4 @@
-"""check_static.py の実行レイヤー選択・リモート安全ガード・第3層の単体テスト。
+"""mcp-audit-check（checker/cli.py） の実行レイヤー選択・リモート安全ガード・第3層の単体テスト。
 
 安全原則（2026-12-13確定）：動的チェック（第2層）はローカル起動
 サーバーのみ。リモートURLでは第2層を指定しても実行せず静的のみに
@@ -12,11 +12,7 @@ from pathlib import Path
 
 import pytest
 
-SPIKE = Path(__file__).resolve().parents[2] / "spike"
-spec = importlib.util.spec_from_file_location("check_static", SPIKE / "check_static.py")
-cs = importlib.util.module_from_spec(spec)
-sys.modules["check_static"] = cs
-spec.loader.exec_module(cs)
+from mcp_audit_proxy.checker import cli as cs
 
 SAMPLE_LOG = Path(__file__).resolve().parents[2] / "samples" / "audit_events_with_chain_start.json"
 

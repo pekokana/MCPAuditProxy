@@ -4,17 +4,78 @@
 
 MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証のための監査部品です。
 
+MCP（Model Context Protocol）は、AIが外部の道具（ファイル読み書き、git操作など）を使うための仕様で、道具の差し込み口の規格です。その道具の実体がMCPサーバーです。このツールは、MCPサーバーを導入する前に「説明や申告が正直か、危険な操作がないか」を検査し、導入後の監査記録が改ざんされていないかを検証します。
+
+## インストール
+
+[uv](https://docs.astral.sh/uv/) を使います。リポジトリを取得して、依存関係を入れてください。
+
+```bash
+git clone https://github.com/pekokana/MCPAuditProxy.git
+cd MCPAuditProxy
+uv sync
+```
+
+これで検証コマンド `mcp-audit-check` が使えるようになります。
+
+```bash
+uv run mcp-audit-check --help
+```
+
+## 使い方
+
+検査の層は3つあります。既定は第1層のみ（安全側）です。
+
+| 層 | 内容 |
+|---|---|
+| 第1層 静的チェック | ツールの一覧・説明・申告を読むだけ。ツールを実行しません |
+| 第2層 動的チェック | 実際にツールを呼び出して振る舞いを確認します（ローカル起動サーバーのみ） |
+| 第3層 記録検証 | 監査ログのハッシュチェーン（記録の改ざん検知）を検証します |
+
+```bash
+# ローカルのサーバーを静的チェック（既定）
+uv run mcp-audit-check -- uvx mcp-server-fetch
+
+# ローカルのサーバーを動的チェック込みで検査
+uv run mcp-audit-check --layers 1,2 -- python my_server.py
+
+# リモートのサーバーは静的チェックのみ（ツールを呼び出しません）
+uv run mcp-audit-check --url https://<サーバーのホスト名>/mcp
+
+# 監査ログの記録検証だけを行う
+uv run mcp-audit-check --layers 3 --audit-log audit.jsonl
+```
+
+結果は画面に表示され、Markdownレポートとして `report.md` にも保存されます（`--out` で変更可）。
+
+### 安全原則（解除できません）
+
+- 動的チェックは、自分の環境で起動したサーバーに対してのみ実行します。リモートURLでは第2層を指定しても実行せず、静的チェックのみになります。
+- 認証情報は入力しません。認証が必要なサーバーは、その旨をレポートに記録します。
+- ローカル起動でも、ツールを呼び出すとサーバーの先の外部サービスへアクセスが起きる可能性があります（読み取り系ツールでも同様）。理解した範囲のサーバーに対して実行してください。
+
+### 判定とスコアの読み方
+
+| 判定 | 意味 |
+|---|---|
+| PASS | 受入を止める問題は見つかりませんでした |
+| WARN | 注意点があります。内容を確認してから導入してください |
+| FAIL | 受入を止めるべき問題があります |
+| 判定不能 | 接続できず、検査できませんでした（理由をレポートに記録します） |
+
+スコアは判定とは別に、説明の品質や申告の正しさなどを点数化した目安です。レポート冒頭の要約に、判定・スコア・理由の一覧が出ます。配点の詳細は [docs/report-grading.md](docs/report-grading.md) を参照してください。
+
+終了コード：0=レポート生成成功（PASS/WARN/FAIL）／1=記録検証の失敗／2=使い方の誤り／3=判定不能（接続失敗）。
+
 ## 位置づけ（Positioning）
 
 MCPサーバーの監査は、次の3層で構成されます。
 
 | 層 | 内容 | 本リポジトリの範囲 |
 |---|---|---|
-| 第1層：入れる前の審査 | ツール説明・スキーマ・権限・認証方式・ツールポイズニングの兆候・トークン消費量・MCP仕様への適合を検査する | 検証ツール本体（別途開発中） |
-| 第2層：入れた後の振る舞い | サンドボックスで正常系・異常系・攻撃シミュレーションを行い、実際の振る舞いを検証する | 未実装 |
+| 第1層：入れる前の審査 | ツール説明・スキーマ・権限・認証方式・ツールポイズニングの兆候・トークン消費量・MCP仕様への適合を検査する | **検証ツール `mcp-audit-check`** |
+| 第2層：入れた後の振る舞い | サンドボックスで実際にツールを呼び出し、申告と実態の不一致などを検証する | **検証ツール `mcp-audit-check`**（ローカル起動のみ） |
 | 第3層：記録の正しさ | ハッシュチェーンにより、監査記録の改ざん・削除・並び替えを検知できる状態にする | **本リポジトリ（MCPAuditProxy）** |
-
-本リポジトリは第3層の部品です。MCP Client と MCP Server の間に配置され、「誰が・いつ・何を要求し・何が返されたか」を、順序付き・改ざん検知可能な監査イベントとして記録します。
 
 対象外とするもの：
 
@@ -26,7 +87,7 @@ MCPサーバーの監査は、次の3層で構成されます。
 
 ### English (summary)
 
-MCP Audit Proxy is the evidence-integrity component (Layer 3) of a three-layer MCP server audit model: (1) pre-introduction review, (2) sandbox behavior verification, and (3) tamper-evident audit records via a cryptographic hash chain. This repository implements Layer 3. LLM answer quality, business-logic correctness, and SAST are out of scope.
+MCP Audit Proxy is an audit toolkit for MCP servers: (1) pre-introduction review of tool descriptions, declarations, and authentication, (2) sandbox behavior verification against locally launched servers, and (3) tamper-evident audit records via a cryptographic hash chain. The checker is available as the `mcp-audit-check` command. LLM answer quality, business-logic correctness, and SAST are out of scope.
 
 ## なぜ必要か（Why）
 
@@ -90,20 +151,6 @@ Proxy は「何が要求され、何が返され、いつ行われたか」の�
 * 削除要求（GDPR / 個人情報保護法）への対応
 
 「後付けのログ」ではなく、最初から監査前提の設計です。
-
-## プロジェクト状況（Status）
-
-2026-12-11 時点の到達点：
-
-* ハッシュチェーン仕様 v2 を確定し、main へマージ済み（セグメント連番、chain_id / trace_seq 必須化、ハッシュ対象の固定7項目）
-* ハッシュチェーンのテスト 32 件が通過（hasher 5 / verifier 23 / サンプル・スキーマ適合 4）。詳細は [docs/hash-chain-testing.md](docs/hash-chain-testing.md)
-* 設計ドキュメント一式（概念、イベント定義、ハッシュチェーン、仕様バージョン対応）
-
-未実装の範囲（検証済みとして扱わないこと）：
-
-* 第1層の静的チェックと接続層（検証ツール本体として開発中）
-* 第2層のサンドボックス動的チェック
-* Proxy 本体の通信中継（現状はハッシュチェーン部品と設計が中心）
 
 ## ドキュメント
 

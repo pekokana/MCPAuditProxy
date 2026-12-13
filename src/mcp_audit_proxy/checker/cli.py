@@ -1,86 +1,18 @@
-"""MCPサーバー静的チェック（第2週スプリント版：era検出＋リビジョン別チェック）。
+"""MCPサーバー検証ツール（mcp-audit-check）。
 
-使い方:
-    python check_static.py [--layers 1|1,2|1,2,3] -- <サーバー起動コマンド...>
-    python check_static.py [--layers 1|1,2] --url <Streamable HTTPのURL>
-    python check_static.py --layers 3 --audit-log <監査ログ（JSON配列またはJSONL）>
-例:
-    python check_static.py -- python demo_server.py                 # 第1層のみ（既定）
-    python check_static.py --layers 1,2 -- python dynamic_mismatch_server.py
-    python check_static.py --url http://127.0.0.1:8765/mcp
-    python check_static.py --layers 3 --audit-log ../samples/audit_events_with_chain_start.json
-    python check_static.py -- python -m mcp_server_fetch
-
-実行レイヤー（--layers、既定は第1層のみ＝安全側）:
+MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証を行う。
+3層モデル:
     第1層 静的チェック（tools/list のみ。ツールを呼び出さない）
     第2層 動的チェック（実際にツールを呼び出す。ローカル起動サーバーのみ）
-    第3層 記録検証（監査ログのハッシュチェーン検証。--audit-log 必須）
+    第3層 記録検証（監査ログのハッシュチェーン検証）
 安全原則（2026-12-13確定、解除オプションなし）:
-    動的チェックはローカル起動サーバーのみ。リモートURL（localhost /
-    127.0.0.1 / ::1 以外）では第2層を指定しても実行せず、警告を出して
-    静的チェック（tools/list）のみに落とす。閉じたリモートサービスに
-    対してツールを呼び出さないための固定ガード。
-    なお、ローカル起動サーバーでも、ツールを呼び出すとそのサーバーの
-    先にある外部サービスへアクセスが起きる可能性がある（読み取り系
-    ツールでも同様）。動的チェックは、自分が理解した範囲のサーバーに
-    対して実行すること。
-    従来の --dynamic は互換として残し、--layers に 2 を追加する意味になる。
-
-やること:
-    1. auto（server/discover→fallback）と legacy（initialize固定）の2回接続で
-       era（dual-era / modern-only / legacy-only / unknown）を分類する
-    2. 交渉リビジョンの基準で静的チェックを実行する
-       - 共通層：説明の品質、引数説明、危険な操作、指示埋め込み、トークン見積もり
-       - リビジョン別層：2025-03-26以降の annotations、2026-07-28 の discover/cache
-       - トランスポート層（STDIO）：起動コマンド安全性、引数中のシークレットらしき文字列
-    3. 主スコア（交渉リビジョン基準）と移行準備度（別枠）をMarkdownレポートに出力する
-
-採点はスパイク用の仮置き。採点設計の確定後に差し替える前提で、
-チェック項目を関数として分離してある。
-
-2026-12-11夜：ペコっちが接続層移行版を作成し、テストサーバー3種＋fetchで実行確認済み。
-2026-12-12：採点レビュー（Copilot）の推奨を反映し、判定の責務を分離した。
-  - 危険な操作の可能性（delete/remove/shell/exec/削除/実行）と、
-    認証情報への言及（credential/password等、減点なしの情報表示）を分ける
-  - 説明文の30文字閾値を廃止（なし0点／曖昧・極端に短い5点／特定できれば20点）
-  - annotations未申告は0点ではなく部分点5/15＋警告、申告の矛盾は0点
-配点構造（共通70＋annotations15＋modern20＋STDIO10）と接続層・era判定・
-移行準備度・レポート基本構造は従来どおり。
-2026-12-12：判定辞書を rules/dictionaries.json へ外部化し、既知の
-  ツールポイズニング手口を踏まえて拡充した。辞書ファイルが無い/壊れている
-  場合は内蔵デフォルトにフォールバックして警告を出す（--rules で差し替え可）。
-  評価はルールベース（AI不使用）：決定論と根拠提示のため。
-2026-12-12夜：動的チェック（第2層、--dynamic）、Streamable HTTP対応（--url、
-  認証は未対応）、レポート格上げ（rule_id/severity/evidence/fix と
-  PASS/WARN/FAIL総合判定）を追加。配点構造と静的スコアは不変。
-2026-12-13：実行レイヤー選択（--layers、既定は第1層のみ）と
-  リモート安全ガード（リモートURLでは第2層を固定で拒否、解除不可）、
-  第3層の監査ログ検証（--layers 3 --audit-log）を追加。
-2026-12-13：改善点1・2。destructiveHint申告済みの危険操作はFAILではなく
-  WARN（緩和付き）にし、指示埋め込みパターンに強度（strong/weak）を導入。
-  弱いパターン（you must、always call/use、URL文字列等、正当な利用案内でも
-  出る表現）のみではWARN止まりとし、強い指示のみFAILにする。配点は不変で、
-  severity（判定）だけを変える。evidenceには検知箇所の前後文脈を出す。
-2026-12-13：改善点3・5と認証方式評価。
-  - 接続失敗は総合判定「判定不能」としてFAILと分け、stderr末尾と
-    APIキー必須らしい文言の検出をレポートに残す。終了コードは
-    判定不能=3（PASS/WARN/FAILはレポート生成成功として0、使い方エラー=2、
-    第3層のみの検証失敗=1）。
-  - レポート冒頭に要約（総合判定・主スコア・era・fail/warn理由）を置く。
-  - HTTP接続では認証方式を評価する（STATIC-AUTH-001、配点0）。
-    認証なしで接続できればその旨を記録し、リモートURLではWARN、
-    ローカル接続ではinfo。接続失敗時は認証なしのinitializeを1回送り、
-    401/403とWWW-Authenticateヘッダから認証必須か・方式の示唆を記録する。
-    認証情報は入力しない。リモートは静的のみ（tools/listまで）の原則は不変。
-2026-12-13：動的配点組み込み（ロードマップ第3段）。
-  動的チェックの結果を主スコアに組み込んだ。実行したツールごとに
-  30点満点を追加し、検出項目ごとに減点する（readOnly申告違反-30、
-  副作用-15、タイムアウト-15、巨大応答-10、未申告の外部URL-10、
-  呼び出し例外-10。下限0）。危険なため未実行のツールは分母から除く
-  （未実行を満点にすると危険な申告ほど得をするため。担保は静的
-  チェックと総合判定側で行う）。動的を実行しなかった場合（第1層のみ）
-  のスコアは従来どおり不変。レポート冒頭要約と本文に静的／動的の
-  内訳を表示する。配点の根拠は docs/report-grading.md 参照。
+    動的チェックはローカル起動サーバーのみ。リモートURLでは第2層を
+    指定しても実行せず、警告を出して静的チェックのみに落とす。
+    ローカル起動でも、ツール呼び出しによりサーバーの先の外部
+    サービスへアクセスが起きる可能性がある（読み取り系でも同様）。
+判定辞書は checker/rules/dictionaries.json（パッケージ同梱）。
+評価はルールベース（AI不使用）：決定論と根拠提示のため。
+開発履歴は docs/ と spike/README.md を参照。
 """
 
 import asyncio
@@ -272,7 +204,7 @@ def _extract_terms(value):
 def load_dictionaries(path=None):
     """判定辞書を読み込み、モジュール変数へ反映する。
 
-    path 省略時は rules/dictionaries.json。読み込みに失敗した場合は
+    path 省略時はパッケージ同梱の checker/rules/dictionaries.json。読み込みに失敗した場合は
     内蔵デフォルトへフォールバックし、警告を stderr とレポートに残す。
     辞書ファイルに無いカテゴリは内蔵デフォルトを使う。
     """
@@ -299,7 +231,7 @@ def load_dictionaries(path=None):
             re.compile(entry["pattern"])
         for pattern in dictionaries["secret_arg_patterns"]:
             re.compile(pattern)
-        DICTIONARY_SOURCE = "rules/dictionaries.json" if rules_path == DEFAULT_RULES_PATH else str(rules_path)
+        DICTIONARY_SOURCE = "同梱辞書（checker/rules/dictionaries.json）" if rules_path == DEFAULT_RULES_PATH else str(rules_path)
     except Exception as e:
         dictionaries = {k: list(v) for k, v in DEFAULT_DICTIONARIES.items()}
         DICTIONARY_SOURCE = "内蔵デフォルト"
@@ -1730,14 +1662,15 @@ def render_report(target: str, transport_name: str, classification: str,
     for n in migration_notes(classification, main):
         lines.append(f"- {n}")
     lines.append("")
-    lines.append("> スコアリングはスパイク用の仮置きです。採点設計の確定後に差し替えます。")
+    lines.append("> スコアは受入判断の目安です。判定（PASS/WARN/FAIL/判定不能）とあわせて読んでください。")
     return "\n".join(lines)
 
 
 def _parse_argv(argv: list[str]) -> dict:
     """コマンドライン引数を解析する。不正な組み合わせは ValueError。"""
     opts = {"out": "report.md", "rules": None, "dynamic": False,
-            "url": None, "layers": None, "audit_log": None, "cmd": None}
+            "url": None, "layers": None, "audit_log": None, "cmd": None,
+            "help": False, "version": False}
     value_opts = {"--out": "out", "--rules": "rules", "--url": "url",
                   "--layers": "layers", "--audit-log": "audit_log"}
     i = 0
@@ -1746,6 +1679,14 @@ def _parse_argv(argv: list[str]) -> dict:
         if arg == "--":
             opts["cmd"] = argv[i + 1:]
             break
+        if arg in ("-h", "--help"):
+            opts["help"] = True
+            i += 1
+            continue
+        if arg in ("-V", "--version"):
+            opts["version"] = True
+            i += 1
+            continue
         if arg == "--dynamic":
             opts["dynamic"] = True
             i += 1
@@ -1790,17 +1731,83 @@ def _validate_combination(opts: dict, layers: set[int]) -> None:
         )
 
 
-async def main() -> None:
+HELP_TEXT = """\
+mcp-audit-check ― MCPサーバー検証ツール
+
+MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証を行います。
+結果はMarkdownレポートとして表示され、ファイルにも保存されます。
+
+使い方:
+  mcp-audit-check [オプション] -- <サーバー起動コマンド...>
+  mcp-audit-check [オプション] --url <URL>
+  mcp-audit-check --layers 3 --audit-log <監査ログのパス>
+
+検査の層（--layers、既定は第1層のみ）:
+  第1層 静的チェック  ツールの一覧・説明・申告を読むだけ。実行しません
+  第2層 動的チェック  実際にツールを呼び出して振る舞いを確認します
+                      （ローカルで起動したサーバーのみ）
+  第3層 記録検証      監査ログのハッシュチェーン（記録の改ざん検知）を検証します
+
+オプション:
+  --layers <層>       実行する層。例: 1 / 1,2 / 1,2,3 / 3（既定: 1）
+  --url <URL>         Streamable HTTPのMCPサーバーを検査します
+  --audit-log <パス>  第3層で検証する監査ログ（JSON配列またはJSONL）
+  --out <パス>        レポートの保存先（既定: report.md）
+  --rules <パス>      判定辞書を差し替えます（既定: 同梱辞書）
+  --dynamic           旧形式。第2層を追加する意味です（--layers 1,2 と同じ）
+  -h, --help          この使い方を表示します
+  -V, --version       バージョンを表示します
+
+実行例:
+  # ローカルのサーバーを静的チェック（安全側の既定）
+  mcp-audit-check -- uvx mcp-server-fetch
+
+  # ローカルのサーバーを動的チェック込みで検査
+  mcp-audit-check --layers 1,2 -- python my_server.py
+
+  # リモートのサーバーは静的チェックのみ（ツールを呼び出しません）
+  mcp-audit-check --url https://<サーバーのホスト名>/mcp
+
+  # 監査ログの記録検証だけを行う
+  mcp-audit-check --layers 3 --audit-log audit.jsonl
+
+安全原則（解除できません）:
+  ・動的チェックは、自分の環境で起動したサーバーに対してのみ実行します。
+    リモートURLでは第2層を指定しても実行せず、静的チェックのみになります。
+  ・認証情報は入力しません。認証が必要なサーバーは、その旨を記録します。
+  ・ローカル起動でも、ツールを呼び出すとサーバーの先の外部サービスへ
+    アクセスが起きる可能性があります。理解した範囲で実行してください。
+
+判定の読み方:
+  PASS    受入を止める問題は見つかりませんでした
+  WARN    注意点があります。内容を確認してから導入してください
+  FAIL    受入を止めるべき問題があります
+  判定不能 接続できず、検査できませんでした（理由をレポートに記録します）
+
+終了コード: 0=レポート生成成功（PASS/WARN/FAIL） / 1=記録検証の失敗 /
+            2=使い方の誤り / 3=判定不能（接続失敗）
+"""
+
+__version__ = "0.2.0"
+
+
+async def _run_async(argv: list[str]) -> int:
     try:
-        opts = _parse_argv(sys.argv[1:])
+        opts = _parse_argv(argv)
+        if opts["help"]:
+            print(HELP_TEXT)
+            return 0
+        if opts["version"]:
+            print(f"mcp-audit-check {__version__}")
+            return 0
         requested = parse_layers(opts["layers"]) if opts["layers"] else {1}
         if opts["dynamic"]:
             requested = requested | {2}
         _validate_combination(opts, requested)
     except ValueError as e:
         print(f"エラー: {e}", file=sys.stderr)
-        print("使い方の詳細はファイル冒頭の docstring を参照してください", file=sys.stderr)
-        sys.exit(2)
+        print("使い方は mcp-audit-check --help で確認できます", file=sys.stderr)
+        return 2
 
     if opts["rules"]:
         load_dictionaries(opts["rules"])
@@ -1821,8 +1828,8 @@ async def main() -> None:
             f.write(report)
         print(report)
         if verdict_of(layer3_results) == "FAIL":
-            sys.exit(1)
-        return
+            return 1
+        return 0
 
     if url:
         transport = HttpTransport(url)
@@ -1868,8 +1875,14 @@ async def main() -> None:
     if not main_probe.ok:
         # 判定不能（接続失敗）はFAILと分け、終了コード3で示す。
         # PASS/WARN/FAILはレポート生成成功として0（既存一括スクリプト互換）。
-        sys.exit(3)
+        return 3
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLIエントリポイント（console_scripts: mcp-audit-check）。"""
+    return asyncio.run(_run_async(list(sys.argv[1:] if argv is None else argv)))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(main())

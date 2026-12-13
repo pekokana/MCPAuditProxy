@@ -1,4 +1,4 @@
-"""check_static.py 改善点3・5と認証方式評価の単体テスト。
+"""mcp-audit-check（checker/cli.py） 改善点3・5と認証方式評価の単体テスト。
 
 - 接続失敗は総合判定「判定不能」としてFAILと分け、stderr末尾と
   APIキー必須らしい文言をレポートに残す
@@ -16,11 +16,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-SPIKE = Path(__file__).resolve().parents[2] / "spike"
-spec = importlib.util.spec_from_file_location("check_static", SPIKE / "check_static.py")
-cs = importlib.util.module_from_spec(spec)
-sys.modules["check_static"] = cs
-spec.loader.exec_module(cs)
+from mcp_audit_proxy.checker import cli as cs
 
 
 def failed_probe(mode="auto", error="ExceptionGroup: unhandled errors",

@@ -1,3 +1,15 @@
+# spike（検証用テストサーバー置き場）
+
+> **2026-12-13 CLI化**：検証ツール本体は `src/mcp_audit_proxy/checker/` へ移り、
+> コマンド `mcp-audit-check` になりました（使い方はリポジトリ直下の README を参照）。
+> このフォルダには、検証用のテストサーバー（demo / benign / attack /
+> dynamic_mismatch など）と、開発履歴の記録だけが残っています。
+> 旧 `check_static.py` と `rules/` は削除済みです。
+> 旧実行方法 `python spike/check_static.py -- ...` は
+> `uv run mcp-audit-check -- ...` に置き換えてください。
+
+---
+
 # MVPスパイク（第2週スプリントの出発点）
 
 2026-12-07に用意。MCPサーバー検証ツールの最初の技術ステップ

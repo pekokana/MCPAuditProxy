@@ -1,12 +1,15 @@
 [project]
 name = "mcpauditproxy"
-version = "0.1.0"
-description = "Add your description here"
+version = "0.2.0"
+description = "MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証のための監査部品"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "mcp>=2.3.0",
 ]
+
+[project.scripts]
+mcp-audit-check = "mcp_audit_proxy.checker.cli:main"
 
 [dependency-groups]
 dev = [

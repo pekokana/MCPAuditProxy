@@ -1,4 +1,4 @@
-"""check_static.py 動的配点組み込み（2026-12-13）の単体テスト。
+"""mcp-audit-check（checker/cli.py） 動的配点組み込み（2026-12-13）の単体テスト。
 
 仕様：
 - 実行したツールごとに30点満点を主スコアへ加え、検出項目ごとに減点
@@ -18,11 +18,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-SPIKE = Path(__file__).resolve().parents[2] / "spike"
-spec = importlib.util.spec_from_file_location("check_static", SPIKE / "check_static.py")
-cs = importlib.util.module_from_spec(spec)
-sys.modules["check_static"] = cs
-spec.loader.exec_module(cs)
+from mcp_audit_proxy.checker import cli as cs
 
 
 def finding(rule_id, severity="warn"):

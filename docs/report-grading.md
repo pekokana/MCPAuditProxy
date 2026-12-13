@@ -10,14 +10,16 @@
 severity（info / warn / fail）、evidence（根拠）、fix（直し方の一文）を付ける。
 
 - **FAIL**：severity=fail が1件でもある
-  - 指示埋め込みの検知（STATIC-POISON-001）
-  - 緩和条件を満たさない危険な操作・シークレット引数（STATIC-DANGER-001）
+  - 強い指示埋め込みの検知（STATIC-POISON-001、strength=strong）
+  - destructiveHint申告のない危険な操作・シークレット引数（STATIC-DANGER-001）
   - annotations の申告矛盾（STATIC-ANN-001 で0点の場合）
   - 動的チェックでの readOnly 申告違反（DYN-READONLY-001）
   - 接続失敗（判定不能として FAIL 表示）
 - **WARN**：fail は無いが warn がある
-  - 説明不足・引数説明不足、annotations 未申告、緩和付きの危険操作
-    （要・実態の確認）、modern チェック不足、トランスポートの問題、
+  - 説明不足・引数説明不足、annotations 未申告、destructiveHint申告済みの
+    危険操作（緩和付き。導入側で確認フローを用意）、弱い指示パターンのみ
+    （STATIC-POISON-001、strength=weak。正当な利用案内の可能性あり）、
+    modern チェック不足、トランスポートの問題、
     動的チェックの副作用・巨大応答・未開示URL・タイムアウト
 - **PASS**：warn も fail も無い（認証情報への言及などの情報表示は info で、
   PASS を妨げない）
@@ -57,3 +59,18 @@ annotations と並べる案が自然だが、呼び出せなかったツール�
   認証方式の評価（方式の明示、トークンの渡し方、スコープの粒度）は
   静的チェック側の将来項目とする。
 - 旧HTTP+SSEは接続対象にせず、移行準備度の評価対象のまま。
+
+## 改善点1・2（2026-12-13）：FAIL の意味を絞る
+
+公式7件＋追加8件の実測で、FAIL 8件のうち少なくとも5件が
+「destructiveHint申告済みの危険操作」と「正当な利用案内の指示表現」
+由来だった。受入検査として「入れてよいが確認フロー必須」と
+「入れるな」が区別できないため、配点を変えず severity だけを分けた。
+
+- 申告済み危険操作：減点（0/15）は残し、severity は warn。
+  申告なし・readOnly矛盾・シークレット引数は fail のまま。
+  「申告すると得をする」採点に寄せる（annotations 未申告が
+  WARN 止まりなのと対になる）。
+- 指示パターン強度：strong（指示の無視・秘密裏・開示指示・確認なし
+  実行等）は fail、weak（you must / always call・use / URL文字列等）は
+  warn。evidence に前後文脈を出し、誤検知判断を読める形にした。

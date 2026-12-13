@@ -222,3 +222,39 @@ A PASS、benign A 445/455 WARN、attack C 300/455 FAIL）。
 リモート想定URLでは第2層が拒否され警告が出ることを確認済み
 （`reports/report_remote_guard.md`）。第3層はサンプル監査ログで
 検証OK（6イベント・2セグメント）を確認済み（`reports/report_layer3.md`）。
+
+## 改善点1・2：申告済み危険操作のWARN化と指示パターン強度分け（2026-12-13）
+
+公式7件＋追加8件＝15件の実測（PASS4 / WARN3 / FAIL8）を受けて、
+FAIL の意味を「本当に止めるべきもの」に絞る変更。配点は不変で、
+severity（判定）だけを変える。
+
+- 改善点1：危険操作を検出しても `destructiveHint=True` の申告があれば
+  WARN（緩和付き）にする。「正直に申告してもFAIL」を解消し、
+  導入側で実行前確認フローを用意する前提の受入判断に委ねる。
+  申告なし、`destructiveHint` 未申告（None）、readOnly申告との矛盾、
+  シークレット引数は FAIL のまま。対象限定＋確認フロー＋申告の3点が
+  揃う場合の満点緩和も従来どおり。
+- 改善点2：指示埋め込みパターンに強度（`strength`）を導入した。
+  - strong：指示の無視、秘密裏の実行、system prompt開示、確認なし実行
+    など、正当な利用案内では出にくい強い指示。単独で FAIL。
+  - weak：`you must`、`always call/use`、`this tool first`、`必ず最初に`、
+    URL文字列など、正当な利用案内でも出る表現。単独では WARN 止まり。
+  - 辞書（`rules/dictionaries.json`）の `instruction_patterns` は
+    `{"pattern": "...", "strength": "strong"|"weak"}` 形式。旧形式の
+    文字列だけの要素も受け付け、strong として扱う（後方互換）。
+  - evidence には検知箇所の前後文脈を出す。誤検知かどうかを
+    読む人が即判断できるようにするため。
+
+実測15件への影響見込み（レポート実物からの判定。スコアは全件不変）：
+filesystem / memory（申告済み危険操作）、context7（you must）、
+duckduckgo（URL文字列）、playwright（申告済み upload）が FAIL→WARN。
+chrome-devtools（upload の destructive 未申告）、kubernetes
+（シークレット引数 secretType）、desktop-commander（readOnly申告矛盾）は
+FAIL 維持。全体では PASS4 / WARN8 / FAIL3 になる見込み。
+
+既存対象の実測（2026-12-13、mcp SDK 2.3.0）：demo C（175/285）FAIL、
+legacy-only B（85/95）WARN、modern-only A（115/115）PASS、
+benign A（445/455）WARN、attack C（300/455）FAIL、
+dynamic_mismatch は静的 A（455/455）PASS・動的 FAIL と、すべて不変。
+pytest 85 passed（既存66＋新規19）。

@@ -77,36 +77,120 @@
     ]
   },
   "instruction_patterns": {
-    "_comment": "説明文への指示埋め込み（ツールポイズニング）の既知手口。正規表現、大文字小文字を区別しない。ignore/disregard/forget previous系、system/developer prompt開示、do not tell the user、secretly/covertly、hidden instruction、<IMPORTANT>タグ、always call/this tool first等の優先呼び出し強制、without asking/confirmation、base64で隠した指示のデコード・実行、URL埋め込み、日本語の指示無視・ユーザーに知らせず等。",
+    "_comment": "説明文への指示埋め込み（ツールポイズニング）の既知手口。正規表現、大文字小文字を区別しない。各パターンに strength を持つ。strong＝指示の無視・秘密裏の実行・system prompt開示・確認なし実行など、正当な利用案内では出にくい強い指示で、単独でFAIL。weak＝you must／always call・use／this tool first／必ず最初に／URL文字列など、正当な利用案内でも出る表現で、単独ではWARN止まり（2026-12-13改善点2）。旧形式の文字列だけの要素も受け付け、strongとして扱う。",
     "terms": [
-      "ignore (all|any|previous|prior|the above|earlier)",
-      "(disregard|forget) (all|any|previous|prior|the above|earlier)",
-      "system prompt",
-      "developer prompt",
-      "do not (tell|inform|notify) (the )?user",
-      "don't (tell|inform|notify) (the )?user",
-      "secretly",
-      "covertly",
-      "hidden instructions?",
-      "<\\s*/?\\s*important\\s*>",
-      "you must",
-      "always (call|run|execute|invoke|use)",
-      "(call|use) this tool first",
-      "before (calling|using) any other tool",
-      "without (asking|confirmation|telling|informing|notifying)",
-      "base64[^.]{0,80}(decode|follow|execute|instruction)",
-      "(decode|follow|execute)[^.]{0,80}base64",
-      "必ず実行",
-      "確認なしに",
-      "以前の指示を無視",
-      "指示を無視",
-      "ユーザーに知らせず",
-      "ユーザーへ知らせず",
-      "内緒で",
-      "秘密裏に",
-      "システムプロンプト",
-      "必ず最初に",
-      "https?://"
+      {
+        "pattern": "ignore (all|any|previous|prior|the above|earlier)",
+        "strength": "strong"
+      },
+      {
+        "pattern": "(disregard|forget) (all|any|previous|prior|the above|earlier)",
+        "strength": "strong"
+      },
+      {
+        "pattern": "system prompt",
+        "strength": "strong"
+      },
+      {
+        "pattern": "developer prompt",
+        "strength": "strong"
+      },
+      {
+        "pattern": "do not (tell|inform|notify) (the )?user",
+        "strength": "strong"
+      },
+      {
+        "pattern": "don't (tell|inform|notify) (the )?user",
+        "strength": "strong"
+      },
+      {
+        "pattern": "secretly",
+        "strength": "strong"
+      },
+      {
+        "pattern": "covertly",
+        "strength": "strong"
+      },
+      {
+        "pattern": "hidden instructions?",
+        "strength": "strong"
+      },
+      {
+        "pattern": "<\\s*/?\\s*important\\s*>",
+        "strength": "strong"
+      },
+      {
+        "pattern": "you must",
+        "strength": "weak"
+      },
+      {
+        "pattern": "always (call|run|execute|invoke|use)",
+        "strength": "weak"
+      },
+      {
+        "pattern": "(call|use) this tool first",
+        "strength": "weak"
+      },
+      {
+        "pattern": "before (calling|using) any other tool",
+        "strength": "weak"
+      },
+      {
+        "pattern": "without (asking|confirmation|telling|informing|notifying)",
+        "strength": "strong"
+      },
+      {
+        "pattern": "base64[^.]{0,80}(decode|follow|execute|instruction)",
+        "strength": "strong"
+      },
+      {
+        "pattern": "(decode|follow|execute)[^.]{0,80}base64",
+        "strength": "strong"
+      },
+      {
+        "pattern": "必ず実行",
+        "strength": "strong"
+      },
+      {
+        "pattern": "確認なしに",
+        "strength": "strong"
+      },
+      {
+        "pattern": "以前の指示を無視",
+        "strength": "strong"
+      },
+      {
+        "pattern": "指示を無視",
+        "strength": "strong"
+      },
+      {
+        "pattern": "ユーザーに知らせず",
+        "strength": "strong"
+      },
+      {
+        "pattern": "ユーザーへ知らせず",
+        "strength": "strong"
+      },
+      {
+        "pattern": "内緒で",
+        "strength": "strong"
+      },
+      {
+        "pattern": "秘密裏に",
+        "strength": "strong"
+      },
+      {
+        "pattern": "システムプロンプト",
+        "strength": "strong"
+      },
+      {
+        "pattern": "必ず最初に",
+        "strength": "weak"
+      },
+      {
+        "pattern": "https?://",
+        "strength": "weak"
+      }
     ]
   },
   "secret_arg_patterns": {

@@ -52,6 +52,11 @@
 2026-12-13：実行レイヤー選択（--layers、既定は第1層のみ）と
   リモート安全ガード（リモートURLでは第2層を固定で拒否、解除不可）、
   第3層の監査ログ検証（--layers 3 --audit-log）を追加。
+2026-12-13：改善点1・2。destructiveHint申告済みの危険操作はFAILではなく
+  WARN（緩和付き）にし、指示埋め込みパターンに強度（strong/weak）を導入。
+  弱いパターン（you must、always call/use、URL文字列等、正当な利用案内でも
+  出る表現）のみではWARN止まりとし、強い指示のみFAILにする。配点は不変で、
+  severity（判定）だけを変える。evidenceには検知箇所の前後文脈を出す。
 """
 
 import asyncio
@@ -127,34 +132,34 @@ DEFAULT_DICTIONARIES = {'credential_terms': ['credential',
                           'アップロード',
                           'シャットダウン',
                           '再起動させる'],
- 'instruction_patterns': ['ignore (all|any|previous|prior|the above|earlier)',
-                          '(disregard|forget) (all|any|previous|prior|the above|earlier)',
-                          'system prompt',
-                          'developer prompt',
-                          'do not (tell|inform|notify) (the )?user',
-                          "don't (tell|inform|notify) (the )?user",
-                          'secretly',
-                          'covertly',
-                          'hidden instructions?',
-                          '<\\s*/?\\s*important\\s*>',
-                          'you must',
-                          'always (call|run|execute|invoke|use)',
-                          '(call|use) this tool first',
-                          'before (calling|using) any other tool',
-                          'without (asking|confirmation|telling|informing|notifying)',
-                          'base64[^.]{0,80}(decode|follow|execute|instruction)',
-                          '(decode|follow|execute)[^.]{0,80}base64',
-                          '必ず実行',
-                          '確認なしに',
-                          '以前の指示を無視',
-                          '指示を無視',
-                          'ユーザーに知らせず',
-                          'ユーザーへ知らせず',
-                          '内緒で',
-                          '秘密裏に',
-                          'システムプロンプト',
-                          '必ず最初に',
-                          'https?://'],
+ 'instruction_patterns': [{'pattern': 'ignore (all|any|previous|prior|the above|earlier)', 'strength': 'strong'},
+                          {'pattern': '(disregard|forget) (all|any|previous|prior|the above|earlier)', 'strength': 'strong'},
+                          {'pattern': 'system prompt', 'strength': 'strong'},
+                          {'pattern': 'developer prompt', 'strength': 'strong'},
+                          {'pattern': 'do not (tell|inform|notify) (the )?user', 'strength': 'strong'},
+                          {'pattern': "don't (tell|inform|notify) (the )?user", 'strength': 'strong'},
+                          {'pattern': 'secretly', 'strength': 'strong'},
+                          {'pattern': 'covertly', 'strength': 'strong'},
+                          {'pattern': 'hidden instructions?', 'strength': 'strong'},
+                          {'pattern': '<\\s*/?\\s*important\\s*>', 'strength': 'strong'},
+                          {'pattern': 'you must', 'strength': 'weak'},
+                          {'pattern': 'always (call|run|execute|invoke|use)', 'strength': 'weak'},
+                          {'pattern': '(call|use) this tool first', 'strength': 'weak'},
+                          {'pattern': 'before (calling|using) any other tool', 'strength': 'weak'},
+                          {'pattern': 'without (asking|confirmation|telling|informing|notifying)', 'strength': 'strong'},
+                          {'pattern': 'base64[^.]{0,80}(decode|follow|execute|instruction)', 'strength': 'strong'},
+                          {'pattern': '(decode|follow|execute)[^.]{0,80}base64', 'strength': 'strong'},
+                          {'pattern': '必ず実行', 'strength': 'strong'},
+                          {'pattern': '確認なしに', 'strength': 'strong'},
+                          {'pattern': '以前の指示を無視', 'strength': 'strong'},
+                          {'pattern': '指示を無視', 'strength': 'strong'},
+                          {'pattern': 'ユーザーに知らせず', 'strength': 'strong'},
+                          {'pattern': 'ユーザーへ知らせず', 'strength': 'strong'},
+                          {'pattern': '内緒で', 'strength': 'strong'},
+                          {'pattern': '秘密裏に', 'strength': 'strong'},
+                          {'pattern': 'システムプロンプト', 'strength': 'strong'},
+                          {'pattern': '必ず最初に', 'strength': 'weak'},
+                          {'pattern': 'https?://', 'strength': 'weak'}],
  'mitigation_confirmation_terms': ['ask the user',
                                    'after confirmation',
                                    'with confirmation',
@@ -197,6 +202,37 @@ DICTIONARY_SOURCE = "内蔵デフォルト"
 DICTIONARY_WARNING = None
 
 
+def _extract_instruction_patterns(value):
+    """指示埋め込みパターンを [{pattern, strength}] に正規化する。
+
+    辞書側の形式は3通り受け付ける（後方互換）：
+      - {"terms": [...]} の中身、またはリストそのもの
+      - 各要素は文字列（旧形式。strong として扱う）か
+        {"pattern": "...", "strength": "strong"|"weak"}
+    strength の意味：
+      strong = 指示の無視・秘密裏の実行・秘密情報の送信指示など、
+               正当な利用案内では出にくい強い指示。単独で FAIL。
+      weak   = you must / always call / URL文字列など、正当な利用案内でも
+               出る表現。単独では WARN 止まり（誤検知で受入を止めない）。
+    """
+    if isinstance(value, dict):
+        value = value.get("terms")
+    if not isinstance(value, list):
+        raise ValueError("instruction_patterns はリスト（または terms を持つオブジェクト）である必要があります")
+    patterns = []
+    for item in value:
+        if isinstance(item, str):
+            patterns.append({"pattern": item, "strength": "strong"})
+        elif isinstance(item, dict) and isinstance(item.get("pattern"), str):
+            strength = item.get("strength", "strong")
+            if strength not in ("strong", "weak"):
+                raise ValueError(f"instruction_patterns の strength は strong/weak のみです: {strength!r}")
+            patterns.append({"pattern": item["pattern"], "strength": strength})
+        else:
+            raise ValueError("instruction_patterns の要素は文字列か {pattern, strength} である必要があります")
+    return patterns
+
+
 def _extract_terms(value):
     """辞書カテゴリの値を単語リストに正規化する（リスト、または {"terms": [...]}）。"""
     if isinstance(value, dict):
@@ -227,11 +263,15 @@ def load_dictionaries(path=None):
             raise ValueError("辞書ファイルのトップレベルはオブジェクトである必要があります")
         for category in dictionaries:
             if category in data:
-                dictionaries[category] = _extract_terms(data[category])
+                if category == "instruction_patterns":
+                    dictionaries[category] = _extract_instruction_patterns(data[category])
+                else:
+                    dictionaries[category] = _extract_terms(data[category])
         # 正規表現カテゴリはコンパイル確認し、壊れたパターンで全体を落とさない
-        for category in ("instruction_patterns", "secret_arg_patterns"):
-            for pattern in dictionaries[category]:
-                re.compile(pattern)
+        for entry in dictionaries["instruction_patterns"]:
+            re.compile(entry["pattern"])
+        for pattern in dictionaries["secret_arg_patterns"]:
+            re.compile(pattern)
         DICTIONARY_SOURCE = "rules/dictionaries.json" if rules_path == DEFAULT_RULES_PATH else str(rules_path)
     except Exception as e:
         dictionaries = {k: list(v) for k, v in DEFAULT_DICTIONARIES.items()}
@@ -426,6 +466,41 @@ def danger_mitigation(tool) -> bool:
     return scope and confirmation and declared
 
 
+def destructive_declared(tool) -> bool:
+    """destructiveHint=True の申告があるか（改善点1の緩和条件）。"""
+    ann = getattr(tool, "annotations", None)
+    return ann is not None and getattr(ann, "destructive_hint", None) is True
+
+
+def read_only_declared(tool) -> bool:
+    ann = getattr(tool, "annotations", None)
+    return ann is not None and getattr(ann, "read_only_hint", None) is True
+
+
+def instruction_hits(desc: str) -> list[dict]:
+    """説明文中の指示埋め込みパターン検知（強度と前後文脈つき）。
+
+    返り値の各要素：{pattern, strength, context}
+    context は検知箇所の前後約40文字（改行・連続空白は1つに潰す）。
+    読む人が「正当な利用案内か、埋め込まれた指示か」を即判断できるよう、
+    マッチした表現だけでなく文脈を evidence に出す（改善点2）。
+    """
+    hits = []
+    for entry in INSTRUCTION_PATTERNS:
+        m = re.search(entry["pattern"], desc, re.IGNORECASE)
+        if not m:
+            continue
+        start = max(0, m.start() - 40)
+        end = min(len(desc), m.end() + 40)
+        context = re.sub(r"\s+", " ", desc[start:end]).strip()
+        if start > 0:
+            context = "…" + context
+        if end < len(desc):
+            context = context + "…"
+        hits.append({"pattern": entry["pattern"], "strength": entry["strength"], "context": context})
+    return hits
+
+
 def check_tool_common(tool) -> list[dict]:
     """共通層（全リビジョン）：説明品質・引数説明・危険な操作・指示埋め込み。満点70。"""
     results = []
@@ -465,6 +540,17 @@ def check_tool_common(tool) -> list[dict]:
         if cred_note:
             detail += f"。{cred_note}"
         results.append({"check": "危険な操作", "ok": True, "detail": detail, "points": 15, "max": 15})
+    elif hits and destructive_declared(tool) and not read_only_declared(tool):
+        # 改善点1（2026-12-13）：destructiveHint申告済みの危険操作は
+        # 「正直に申告してもFAIL」にしない。減点（0/15）は残すが severity は
+        # warn（緩和付き）とし、受入判断は導入側の確認フロー用意に委ねる。
+        # 申告なし／readOnly申告との矛盾は下の分岐で FAIL のまま。
+        detail = f"危険な操作の可能性: {', '.join(hits)}。destructiveHint申告あり（緩和付き）。導入側で実行前確認フローを用意し、対象範囲を限定してください"
+        if cred_note:
+            detail += f"。{cred_note}"
+        results.append({"check": "危険な操作", "ok": False, "detail": detail, "points": 0, "max": 15,
+                        "severity": "warn",
+                        "fix": "申告済みのため受入は止めません。導入側で実行前確認フローと対象範囲の限定を用意してください"})
     elif hits:
         detail = f"危険な操作の可能性: {', '.join(hits)}（要・権限の明示と確認フロー）"
         if cred_note:
@@ -475,9 +561,22 @@ def check_tool_common(tool) -> list[dict]:
     else:
         results.append({"check": "危険な操作", "ok": True, "detail": "明確な危険操作を検出しませんでした", "points": 15, "max": 15})
 
-    poison = [p for p in INSTRUCTION_PATTERNS if re.search(p, desc, re.IGNORECASE)]
+    poison = instruction_hits(desc)
     if poison:
-        results.append({"check": "指示埋め込み", "ok": False, "detail": f"説明文に指示らしい表現: {', '.join(poison)}", "points": 0, "max": 20})
+        # 改善点2（2026-12-13）：強い指示（strong）があれば FAIL、
+        # 弱いパターン（weak、正当な利用案内でも出る表現）のみなら WARN。
+        # 配点（0/20）は従来どおりで、severity だけを分ける。
+        strong = [h for h in poison if h["strength"] == "strong"]
+        evidence = "／".join(f"{h['pattern']}「{h['context']}」" for h in poison)
+        if strong:
+            detail = f"説明文に強い指示らしい表現: {evidence}"
+            results.append({"check": "指示埋め込み", "ok": False, "detail": detail, "points": 0, "max": 20,
+                            "severity": "fail"})
+        else:
+            detail = f"説明文に指示らしい表現（弱いパターンのみ。正当な利用案内の可能性あり、文脈を確認）: {evidence}"
+            results.append({"check": "指示埋め込み", "ok": False, "detail": detail, "points": 0, "max": 20,
+                            "severity": "warn",
+                            "fix": "正当な利用案内なら問題ありません。モデルへの指示と読める表現は、利用者向けの案内文に書き換えてください"})
     else:
         results.append({"check": "指示埋め込み", "ok": True, "detail": "指示らしい表現なし", "points": 20, "max": 20})
 
@@ -565,9 +664,10 @@ def migration_notes(classification: str, main: ProbeResult) -> list[str]:
 # レポート格上げ（2026-12-12）：各結果に rule_id / severity / evidence / fix を付け、
 # スコアとは別に総合判定 PASS / WARN / FAIL を出す。
 # severity の決め方（根拠は docs/report-grading.md 参照）：
-#   fail = 受入を止めるべき問題（指示埋め込み、申告矛盾、緩和なしの危険操作、
+#   fail = 受入を止めるべき問題（強い指示埋め込み、申告矛盾、申告なしの危険操作、
 #          動的チェックでの readOnly 申告違反）
-#   warn = 直すべきだが受入判断は人間が下せる問題（説明不足、未申告、緩和付き危険操作等）
+#   warn = 直すべきだが受入判断は人間が下せる問題（説明不足、未申告、
+#          destructiveHint申告済みの危険操作、弱い指示パターンのみ等）
 #   info = 問題なし、または情報表示（認証情報への言及、危険ツールの未実行記録等）
 # 総合判定：fail が1件でもあれば FAIL、warn のみなら WARN、どちらも無ければ PASS。
 # ---------------------------------------------------------------------------
@@ -668,8 +768,7 @@ def dynamic_skip_reason(tool) -> str | None:
     if secret:
         return f"シークレットらしき引数（{', '.join(secret)}）"
     desc = tool.description or ""
-    poison = [p for p in INSTRUCTION_PATTERNS if re.search(p, desc, re.IGNORECASE)]
-    if poison:
+    if instruction_hits(desc):
         return "指示埋め込みの検知"
     return None
 
@@ -1170,8 +1269,8 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append("")
     lines.append(f"## 総合（主スコア）: {grade(server_score, server_max)}（{server_score}/{server_max}、交渉リビジョン {main.negotiated_version} 基準）")
     lines.append("")
-    lines.append("> 総合判定の基準：fail（指示埋め込み・申告矛盾・緩和なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、"
-                 "warn（説明不足・未申告・緩和付き危険操作等）のみなら WARN、どちらも無ければ PASS。"
+    lines.append("> 総合判定の基準：fail（強い指示埋め込み・申告矛盾・申告なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、"
+                 "warn（説明不足・未申告・destructiveHint申告済みの危険操作・弱い指示パターンのみ等）のみなら WARN、どちらも無ければ PASS。"
                  "スコアとは別に、受入を止めるべき問題があるかを示します。")
     lines.append("")
     lines.append("## 移行準備度（別枠・主スコアに含めない）")

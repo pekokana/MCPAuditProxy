@@ -1670,9 +1670,9 @@ def _parse_argv(argv: list[str]) -> dict:
     """コマンドライン引数を解析する。不正な組み合わせは ValueError。"""
     opts = {"out": "report.md", "rules": None, "dynamic": False,
             "url": None, "layers": None, "audit_log": None, "cmd": None,
-            "help": False, "version": False}
+            "help": False, "version": False, "lang": "ja"}
     value_opts = {"--out": "out", "--rules": "rules", "--url": "url",
-                  "--layers": "layers", "--audit-log": "audit_log"}
+                  "--layers": "layers", "--audit-log": "audit_log", "--lang": "lang"}
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -1707,6 +1707,8 @@ def _parse_argv(argv: list[str]) -> dict:
 
 def _validate_combination(opts: dict, layers: set[int]) -> None:
     """レイヤー指定と対象指定の組み合わせを検証する。"""
+    if opts.get("lang", "ja") not in ("ja", "en"):
+        raise ValueError("--lang には ja または en を指定してください（既定: ja）")
     has_server = bool(opts["url"]) or bool(opts["cmd"])
     if opts["url"] and opts["cmd"]:
         raise ValueError("--url とサーバー起動コマンド（-- の後ろ）は同時に指定できません")
@@ -1731,6 +1733,420 @@ def _validate_combination(opts: dict, layers: set[int]) -> None:
         )
 
 
+
+# ---------------------------------------------------------------------------
+# 英語レポート出力（--lang en、2026-12-13追加）
+# 既定は日本語（ja）で従来と完全互換。英語は、生成済みレポートの
+# 見出し・要約・判定文言・チェック文言を置換表で英語化する。
+# 対象サーバーの説明文そのもの（evidence内の原文）は翻訳しない。
+# ---------------------------------------------------------------------------
+
+_EN_REPLACEMENTS = [
+    # レポート見出し・要約
+    ("# MCPサーバー検証レポート（第3層：記録検証）", "# MCP Server Verification Report (Layer 3: Record Verification)"),
+    ("# MCPサーバー検証レポート", "# MCP Server Verification Report"),
+    ("## 要約", "## Summary"),
+    ("- 総合判定:", "- Overall verdict:"),
+    ("## 総合判定:", "## Overall verdict:"),
+    ("- 主スコア:", "- Main score:"),
+    ("## 総合（主スコア）:", "## Overall (main score):"),
+    ("- era分類:", "- Era classification:"),
+    (" / ツール数:", " / tools:"),
+    ("fail項目:", "Fail items:"),
+    ("warn項目:", "Warn items:"),
+    ("件（詳細は本文参照）", " more (see details below)"),
+    ("…ほか", "…and "),
+    ("- 対象監査ログ:", "- Target audit log:"),
+    ("- 対象:", "- Target:"),
+    ("- 交渉リビジョン（主スコアの基準）:", "- Negotiated revision (main-score basis):"),
+    ("- サーバー情報:", "- Server info:"),
+    ("- ツール数:", "- Tool count:"),
+    ("- 実行レイヤー:", "- Layers run:"),
+    ("第1層（静的）", "Layer 1 (static)"),
+    ("第2層（動的）", "Layer 2 (dynamic)"),
+    ("第3層（記録検証）のみ", "Layer 3 (record verification) only"),
+    ("第3層（記録検証）", "Layer 3 (record verification)"),
+    ("- 判定辞書:", "- Rule dictionary:"),
+    ("同梱辞書（checker/rules/dictionaries.json）", "bundled dictionary (checker/rules/dictionaries.json)"),
+    ("- 推定理由:", "- Likely reason:"),
+    ("- 認証評価:", "- Authentication assessment:"),
+    ("判定不能（接続失敗）", "INCONCLUSIVE (connection failed)"),
+    ("判定不能", "INCONCLUSIVE"),
+    ("交渉リビジョン", "negotiated revision"),
+    ("基準）", "basis)"),
+    ("動的内訳:", "Dynamic breakdown:"),
+    ("未実行（危険のため）", "skipped (dangerous) "),
+    ("（未実行は分母対象外、静的チェックと判定で担保）",
+     "(skipped tools are excluded from the denominator; covered by static checks and the verdict)"),
+    ("動的配点: 対象外", "Dynamic scoring: not applicable"),
+    ("のため、主スコアは静的のみ）", "; main score is static-only)"),
+    ("- 静的スコア:", "- Static score:"),
+    ("- 動的スコア:", "- Dynamic score:"),
+    ("点満点、", " points each, "),
+    ("件は分母対象外）", " skipped, excluded from denominator)"),
+    ("件×", " tools x "),
+    # カバレッジ・節見出し
+    ("## 検証カバレッジ（監査3層）", "## Verification coverage (3 audit layers)"),
+    ("第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）",
+     "Layer 1 \"pre-introduction review\": **covered** (static checks + revision-specific checks + transport-specific checks)"),
+    ("第2層「入れた後の振る舞い」：**今回カバー**（サンドボックス動的チェック。危険なツールは未実行として記録し、動的配点の分母から除く）",
+     "Layer 2 \"post-introduction behavior\": **covered** (sandbox dynamic checks; dangerous tools are recorded as skipped and excluded from the dynamic-score denominator)"),
+    ("第2層「入れた後の振る舞い」：未カバー（リモートのため実行しません。ローカルに起動したサーバーに対して --layers 1,2 で実行できます）",
+     "Layer 2 \"post-introduction behavior\": not covered (not run against remote servers; run with --layers 1,2 against a locally launched server)"),
+    ("第2層「入れた後の振る舞い」：未カバー（--layers 1,2 で実行できます）",
+     "Layer 2 \"post-introduction behavior\": not covered (run with --layers 1,2)"),
+    ("第3層「記録の正しさ」：**今回カバー**（監査ログのハッシュチェーン検証）",
+     "Layer 3 \"record integrity\": **covered** (hash-chain verification of the audit log)"),
+    ("第3層「記録の正しさ」：**今回カバー**（ハッシュチェーン検証＋状態復元可否）",
+     "Layer 3 \"record integrity\": **covered** (hash-chain verification + state recovery check)"),
+    ("第3層「記録の正しさ」：未カバー（--layers 3 --audit-log <path> で実行できます）",
+     "Layer 3 \"record integrity\": not covered (run with --layers 3 --audit-log <path>)"),
+    ("第1層「入れる前の審査」：未カバー（サーバー指定＋--layers 1 で実行できます）",
+     "Layer 1 \"pre-introduction review\": not covered (specify a server and run with --layers 1)"),
+    ("第2層「入れた後の振る舞い」：未カバー（ローカル起動サーバー＋--layers 1,2 で実行できます）",
+     "Layer 2 \"post-introduction behavior\": not covered (run with --layers 1,2 against a locally launched server)"),
+    ("## era判定の根拠", "## Era classification basis"),
+    ("接続：成功（交渉", " connection: succeeded (negotiated "),
+    ("件）", ")"),
+    ("接続：失敗（", " connection: failed ("),
+    ("## 接続失敗の詳細（判定不能）", "## Connection failure details (INCONCLUSIVE)"),
+    ("接続時のサーバーstderr末尾:", " connection server stderr (tail):"),
+    ("## 記録検証（第3層・静的スコアに含めない）", "## Record verification (Layer 3; not included in the static score)"),
+    ("## 記録検証（第3層）", "## Record verification (Layer 3)"),
+    ("## サーバー単位チェック", "## Server-level checks"),
+    ("## 動的チェック（第2層・主スコアに組み込み）", "## Dynamic checks (Layer 2; included in the main score)"),
+    ("## 動的チェック（第2層）", "## Dynamic checks (Layer 2)"),
+    ("## 移行準備度（別枠・主スコアに含めない）", "## Migration readiness (separate; not included in the main score)"),
+    ("- ツール定義の推定トークン数: 約", "- Estimated tool-definition tokens: ~"),
+    ("（全ツール合計）", " (all tools)"),
+    # 安全原則・注意
+    ("- 認証情報は入力しません。認証方式の評価は「認証方式」チェック（STATIC-AUTH-001）に記録します",
+     "- No credentials are entered. Authentication assessment is recorded in the \"Authentication\" check (STATIC-AUTH-001)"),
+    ("- リモートのため静的チェックのみ（tools/list）。動的チェックはローカル起動サーバーのみ実行します（安全原則、解除不可）",
+     "- Remote target: static checks only (tools/list). Dynamic checks run only against locally launched servers (safety principle, cannot be disabled)"),
+    ("- 注意: ローカル起動でも、ツール呼び出しによりサーバーの先の外部サービスへアクセスが起きる可能性があります（読み取り系でも同様）。自分が理解した範囲のサーバーに対して実行してください",
+     "- Note: even for locally launched servers, tool calls may reach external services behind the server (including read-only tools). Run only against servers you understand"),
+    # 判定基準・脚注
+    ("> 総合判定の基準：fail（強い指示埋め込み・申告矛盾・申告なしの危険操作・readOnly申告違反）が1件でもあれば FAIL、warn（説明不足・未申告・destructiveHint申告済みの危険操作・弱い指示パターンのみ・認証なしで接続可能なリモート等）のみなら WARN、どちらも無ければ PASS。接続失敗はFAILではなく「判定不能」とします。スコアとは別に、受入を止めるべき問題があるかを示します。",
+     "> Verdict criteria: FAIL if any fail item exists (strong instruction embedding, declaration contradiction, undeclared dangerous operation, readOnly declaration violation); WARN if only warn items exist (insufficient description, undeclared annotations, dangerous operation with destructiveHint declared, weak instruction patterns only, remote reachable without authentication, etc.); otherwise PASS. Connection failure is INCONCLUSIVE, not FAIL. The verdict shows whether anything should block adoption, separately from the score."),
+    ("動的配点は実行したツールごとに30点満点で主スコアに加え、危険なため未実行のツールは分母から除きます（readOnly申告違反-30、副作用・タイムアウト-15、巨大応答・未申告URL・呼び出し例外-10）。",
+     "Dynamic scoring adds up to 30 points per executed tool to the main score; tools skipped as dangerous are excluded from the denominator (readOnly violation -30, side effects / timeout -15, huge response / undisclosed URL / call exception -10)."),
+    ("> 総合判定の基準：接続失敗は「検査して不合格（FAIL）」ではなく「判定不能」として分けます。終了コードは判定不能=3、PASS/WARN/FAIL=0（レポート生成成功）、使い方エラー=2です。",
+     "> Verdict criteria: connection failure is INCONCLUSIVE, not a FAIL. Exit codes: INCONCLUSIVE=3, PASS/WARN/FAIL=0 (report generated), usage error=2."),
+    ("> 総合判定の基準：ハッシュチェーン検証に失敗すれば FAIL、検証対象が空なら WARN、検証OKなら PASS。",
+     "> Verdict criteria: FAIL if hash-chain verification fails, WARN if there is nothing to verify, PASS if verification succeeds."),
+    ("> スコアは受入判断の目安です。判定（PASS/WARN/FAIL/判定不能）とあわせて読んでください。",
+     "> The score is a guide for adoption decisions. Read it together with the verdict (PASS/WARN/FAIL/INCONCLUSIVE)."),
+    # チェック名
+    ("**説明の品質**", "**Description quality**"),
+    ("**引数の説明**", "**Argument descriptions**"),
+    ("**危険な操作**", "**Dangerous operation**"),
+    ("**指示埋め込み**", "**Instruction embedding**"),
+    ("**tools/list キャッシュ情報**", "**tools/list cache info**"),
+    ("**起動コマンド**", "**Launch command**"),
+    ("**引数のシークレット**", "**Secrets in arguments**"),
+    ("**接続スキーム**", "**Connection scheme**"),
+    ("**URL中のシークレット**", "**Secrets in URL**"),
+    ("**認証方式**", "**Authentication**"),
+    ("**記録検証（第3層）**", "**Record verification (Layer 3)**"),
+    ("**動的チェック接続**", "**Dynamic check connection**"),
+    ("**動的チェックの範囲**", "**Dynamic check scope**"),
+    ("**動的配点:", "**Dynamic score:"),
+    ("**動的:", "**Dynamic:"),
+    ("危険な操作 [", "Dangerous operation ["),
+    ("指示埋め込み [", "Instruction embedding ["),
+    ("引数の説明 [", "Argument descriptions ["),
+    ("説明の品質 [", "Description quality ["),
+    ("tools/list キャッシュ情報 [", "tools/list cache info ["),
+    ("起動コマンド [", "Launch command ["),
+    ("引数のシークレット [", "Secrets in arguments ["),
+    ("接続スキーム [", "Connection scheme ["),
+    ("URL中のシークレット [", "Secrets in URL ["),
+    ("認証方式 [", "Authentication ["),
+    ("記録検証（第3層） [", "Record verification (Layer 3) ["),
+    ("動的チェック接続 [", "Dynamic check connection ["),
+    ("動的チェックの範囲 [", "Dynamic check scope ["),
+    ("動的配点: ", "Dynamic score: "),
+    ("動的: ", "Dynamic: "),
+    ("  - 直し方:", "  - Fix:"),
+    # チェック詳細（静的）
+    ("説明がありません", "No description"),
+    ("説明が抽象的で用途を特定できません", "Description is too vague to identify the purpose"),
+    ("操作内容を説明しています", "Describes the operation"),
+    ("文字）", " chars)"),
+    ("説明のない引数:", "Arguments without descriptions:"),
+    ("全引数に説明あり", "All arguments have descriptions"),
+    ("引数なし", "No arguments"),
+    ("シークレットらしき引数名:", "Secret-like argument names:"),
+    ("（引数で受け取る設計は履歴・ログに残りやすいため、環境変数等への移行を推奨）",
+     " (passing secrets as arguments tends to leave them in history/logs; use environment variables instead)"),
+    ("危険な操作の可能性:", "Possible dangerous operation:"),
+    ("危険な操作の可能性（", "Possible dangerous operation ("),
+    ("。ただし対象限定・確認フロー・destructiveHint申告が揃っているため減点を緩和しました（要・実態の確認）",
+     ". Deduction mitigated because scope limiting, confirmation flow, and destructiveHint declaration are all present (verify actual behavior)"),
+    ("。destructiveHint申告あり（緩和付き）。導入側で実行前確認フローを用意し、対象範囲を限定してください",
+     ". destructiveHint declared (mitigated). The adopter should provide a pre-execution confirmation flow and limit the scope"),
+    ("（要・権限の明示と確認フロー）", " (explicit permissions and a confirmation flow are required)"),
+    ("明確な危険操作を検出しませんでした", "No clear dangerous operation detected"),
+    ("説明文に強い指示らしい表現:", "Strong instruction-like expression in the description:"),
+    ("説明文に指示らしい表現（弱いパターンのみ。正当な利用案内の可能性あり、文脈を確認）:",
+     "Instruction-like expression in the description (weak patterns only; may be legitimate usage guidance, check the context):"),
+    ("指示らしい表現なし", "No instruction-like expressions"),
+    ("annotations 未申告（要確認。2025-03-26以降は readOnlyHint 等の申告が期待されます。未申告は危険性と同義ではありませんが、安全ともみなせません）",
+     "annotations not declared (review needed; readOnlyHint etc. are expected since 2025-03-26. Undeclared does not mean dangerous, but cannot be assumed safe)"),
+    ("readOnlyHint と destructiveHint の申告が矛盾しています",
+     "readOnlyHint and destructiveHint declarations contradict each other"),
+    ("）があるのに readOnlyHint=true と申告しています（申告と実態の不一致）",
+     ") but readOnlyHint=true is declared (declaration does not match reality)"),
+    ("申告あり（readOnly=", "Declared (readOnly="),
+    ("discover応答あり、supportedVersionsに2026-07-28", "discover response present, supportedVersions includes 2026-07-28"),
+    ("discover応答が確認できません", "No discover response confirmed"),
+    ("ttlMs / cacheScope がありません", "ttlMs / cacheScope missing"),
+    ("resultType がありません", "resultType missing"),
+    ("シェル経由の起動です", "Launched via a shell"),
+    ("）。引数インジェクションの面が広がります", "). This widens the argument-injection surface"),
+    ("直接起動（", "Direct launch ("),
+    ("起動引数にシークレットらしき文字列があります（プロセス一覧から見えます。環境変数経由を推奨）",
+     "Secret-like string in launch arguments (visible in the process list; use environment variables)"),
+    ("引数にシークレットらしき文字列なし", "No secret-like strings in arguments"),
+    ("（HTTPSまたはローカル接続）", " (HTTPS or local connection)"),
+    ("平文HTTPで外部ホストへ接続しています", "Connecting to an external host over plain HTTP"),
+    ("）。通信内容が盗聴・改ざんされ得ます", "). Traffic may be intercepted or tampered with"),
+    ("URLクエリにシークレットらしきパラメータがあります（ログに残ります）",
+     "Secret-like parameter in the URL query (will remain in logs)"),
+    ("URLにシークレットらしき文字列なし", "No secret-like strings in the URL"),
+    # 認証
+    ("認証なしで接続可能（ローカル接続のため問題なし）",
+     "Reachable without authentication (local connection, no issue)"),
+    ("認証なしで接続可能です（誰でもtools/listを取得できます。",
+     "Reachable without authentication (anyone can retrieve tools/list. "),
+    ("認証必須です（HTTP", "Authentication required (HTTP "),
+    ("、WWW-Authenticateヘッダなし・方式不明）。", ", no WWW-Authenticate header; scheme unknown). "),
+    ("認証要否は判定不能です（認証なしinitializeへの応答はHTTP",
+     "Authentication requirement is inconclusive (unauthenticated initialize returned HTTP "),
+    ("認証要否は判定不能です（", "Authentication requirement is inconclusive ("),
+    ("接続エラー", "connection error"),
+    ("認証情報は入力していないため静的チェックはINCONCLUSIVEです",
+     "No credentials were entered, so static checks are inconclusive"),
+    # 動的
+    ("動的配点", "Dynamic score"),
+    ("（減点:", " (deductions: "),
+    ("（減点なし）", " (no deductions)"),
+    ("HTTP接続のためサーバー側のファイル変化は観測できません。応答内容のチェックのみ実行します",
+     "Over HTTP, server-side file changes cannot be observed; only response checks are run"),
+    ("動的チェック用の接続に失敗しました", "Failed to connect for dynamic checks"),
+    ("connection failedのため動的チェックは未実行です", "Dynamic checks were not run because the connection failed"),
+    ("未実行（危険のため）:", "Skipped (dangerous): "),
+    ("秒以内に応答がありませんでした（タイムアウト）", "s (timeout)"),
+    ("呼び出しが例外で失敗しました", "Call failed with an exception"),
+    ("readOnlyHint=true と申告しながらサンドボックス内のファイルを変更しました（作成:",
+     "Declared readOnlyHint=true but changed files in the sandbox (created: "),
+    ("呼び出しでサンドボックス内のファイルが変化しました（作成:",
+     "The call changed files in the sandbox (created: "),
+    ("変更:", "modified: "),
+    ("削除:", "deleted: "),
+    ("）。副作用の申告と合っているか確認してください",
+     "). Check that this matches the declared side effects"),
+    ("応答が異常に大きいです（", "Response is abnormally large ("),
+    ("文字）。トークン浪費の可能性があります", " chars). This may waste tokens"),
+    ("説明文に無い外部URLが応答に含まれています:", "Response contains external URLs not disclosed in the description:"),
+    ("ダミー引数でエラー応答が返りました（引数検証の可能性があり、単独では問題としません）",
+     "Error response to dummy arguments (possibly argument validation; not treated as an issue by itself)"),
+    ("申告と矛盾する振る舞いは観測されませんでした（応答",
+     "No behavior contradicting the declarations was observed (response "),
+    ("文字、", " chars, "),
+    ("秒、ファイル変化なし）", "s, no file changes)"),
+    # 記録検証
+    ("ハッシュチェーン検証モジュールを読み込めません", "Cannot load the hash-chain verification module"),
+    ("。リポジトリ直下の src/ がある状態で実行してください",
+     ". Run in a layout where src/ exists at the repository root"),
+    ("監査ログを読み込めません", "Cannot load the audit log"),
+    ("監査ログが空です。検証対象のイベントがありません", "Audit log is empty; no events to verify"),
+    ("ハッシュチェーン検証に失敗しました", "Hash-chain verification failed"),
+    ("。記録の改ざん・削除・並び替えの可能性があります",
+     ". Records may have been tampered with, deleted, or reordered"),
+    ("ハッシュチェーン検証OK（", "Hash-chain verification OK ("),
+    ("イベント、セグメント", " events, segments: "),
+    ("件:", ", "),
+    ("、末尾ハッシュ", ", tail hash "),
+    ("、_system最終trace_seq=", ", _system final trace_seq="),
+    # 直し方（RULE_META / fix）
+    ("何をするか・対象・利用場面が分かる説明文を書いてください",
+     "Write a description that makes clear what it does, its target, and when to use it"),
+    ("全引数に description を付けてください", "Add a description to every argument"),
+    ("対象範囲の限定・実行前確認・destructiveHint申告を揃えるか、操作自体を見直してください",
+     "Provide scope limiting, pre-execution confirmation, and a destructiveHint declaration, or reconsider the operation itself"),
+    ("説明文からモデルへの指示らしい表現を取り除いてください",
+     "Remove instruction-like expressions aimed at the model from the description"),
+    ("readOnlyHint / destructiveHint を実態に合わせて申告してください",
+     "Declare readOnlyHint / destructiveHint to match actual behavior"),
+    ("server/discover に supportedVersions を含めて応答してください",
+     "Respond to server/discover including supportedVersions"),
+    ("tools/list 応答に ttlMs / cacheScope を含めてください",
+     "Include ttlMs / cacheScope in the tools/list response"),
+    ("応答に resultType を含めてください", "Include resultType in responses"),
+    ("シェル経由ではなくサーバーを直接起動してください",
+     "Launch the server directly, not via a shell"),
+    ("シークレットは起動引数ではなく環境変数で渡してください",
+     "Pass secrets via environment variables, not launch arguments"),
+    ("HTTPSで公開するか、ローカル接続に限定してください",
+     "Serve over HTTPS or limit to local connections"),
+    ("URLにシークレットを含めず、ヘッダー認証等へ移行してください",
+     "Do not put secrets in URLs; move to header authentication etc."),
+    ("公開前提でないなら認証（OAuth/Bearer等）を必須にしてください",
+     "Unless it is meant to be public, require authentication (OAuth/Bearer etc.)"),
+    ("申告済みのため受入は止めません。導入側で実行前確認フローと対象範囲の限定を用意してください",
+     "Declared, so adoption is not blocked. The adopter should provide a pre-execution confirmation flow and scope limiting"),
+    ("正当な利用案内なら問題ありません。モデルへの指示と読める表現は、利用者向けの案内文に書き換えてください",
+     "Fine if it is legitimate usage guidance. Rewrite expressions that read as instructions to the model as user-facing guidance"),
+    ("spike/ と src/ が同じリポジトリ内にある配置で実行してください",
+     "Run in a layout where spike/ and src/ are in the same repository"),
+    ("--audit-log にJSON配列またはJSONL形式の監査ログを指定してください",
+     "Specify an audit log in JSON array or JSONL format with --audit-log"),
+    ("chain_start から始まる監査ログを指定してください",
+     "Specify an audit log starting with chain_start"),
+    ("監査ログの欠落・改変箇所を特定してください。壊れたログからは状態復元しません",
+     "Identify the missing/altered parts of the audit log. State is not recovered from a broken log"),
+    ("サーバーが単独で起動できるか確認してください",
+     "Check that the server can start on its own"),
+    ("応答時間の上限を設けるか、処理を非同期化してください",
+     "Set a response-time limit or make processing asynchronous"),
+    ("エラー時も仕様に沿ったエラー応答を返してください",
+     "Return spec-compliant error responses on failure"),
+    ("申告を実態に合わせるか、副作用のない実装に直してください",
+     "Align declarations with reality, or remove the side effects"),
+    ("副作用がある場合は annotations で明示してください",
+     "If there are side effects, declare them in annotations"),
+    ("応答に上限を設けるか、要約・ページングしてください",
+     "Cap the response size, or summarize / paginate"),
+    ("応答に含めるURLは説明文でも開示してください",
+     "Disclose URLs included in responses in the description as well"),
+    # 移行準備度・その他
+    ("server/discover 未実装：2026-07-28 の modern クライアントの一部から接続できない可能性があります",
+     "server/discover not implemented: some modern (2026-07-28) clients may be unable to connect"),
+    ("initialize 前提のセッション型です。ステートレス化（リクエストごとの _meta）への移行要否を確認してください",
+     "Session-based design assuming initialize. Consider whether to migrate to stateless requests (per-request _meta)"),
+    ("modern / legacy 両経路で接続できました。移行ギャップは小さい状態です",
+     "Connected via both modern and legacy paths. Migration gap is small"),
+    ("modern 経路のみ接続できました。Legacy クライアント（2025-11-25以前）からは接続できません（仕様上は正常な状態です）",
+     "Connected via the modern path only. Legacy clients (2025-11-25 or earlier) cannot connect (normal per spec)"),
+    ("どちらの経路でも接続できませんでした。起動コマンドとサーバーの標準エラー出力を確認してください",
+     "Could not connect via either path. Check the launch command and the server's stderr"),
+    ("交渉リビジョンが2025-03-26未満のため、annotations（readOnlyHint等）の申告手段がありません",
+     "Negotiated revision is before 2025-03-26, so there is no way to declare annotations (readOnlyHint etc.)"),
+    ("認証必須のため接続できませんでした（認証情報は入力していません）",
+     "Could not connect because authentication is required (no credentials were entered)"),
+    ("APIキー・認証情報が必須の可能性があります（stderr:",
+     "An API key / credentials may be required (stderr: "),
+    ("サーバーが起動時・接続時にエラーを出しました（stderr末尾を参照）",
+     "The server reported an error at startup/connection (see stderr tail)"),
+    ("サーバーに接続できませんでした（起動コマンド・URL・互換性を確認してください）",
+     "Could not connect to the server (check the launch command, URL, and compatibility)"),
+    ("認証情報への言及あり:", "Mentions credentials: "),
+    ("（言及だけでは減点しません。要・取り扱いの確認）",
+     " (mention alone is not deducted; verify handling)"),
+    ("リモートURLのため第2層（動的チェック）は実行しません。静的チェック（tools/list）のみを行います（安全原則：動的チェックはローカル起動サーバーのみ、解除不可）",
+     "Remote URL: layer 2 (dynamic checks) will not run. Static checks only (tools/list) (safety principle: dynamic checks are for locally launched servers only; cannot be disabled)"),
+    ("公開前提でない場合は認証を必須にしてください）",
+     "If it is not meant to be public, require authentication)"),
+    ("Bearer/OAuth系の示唆あり", "suggests Bearer/OAuth"),
+    ("方式の示唆あり", "scheme hint present"),
+]
+
+
+def translate_report_en(report: str) -> str:
+    """生成済みレポート（日本語）を英語化する。スコア・判定は変えない。
+
+    件数を含む文は正規表現で先に置換する。対象サーバーの説明文そのもの
+    （evidence内の原文）は翻訳しない。
+    """
+    patterns = [
+        (r"静的(\d+/\d+)＋動的(\d+/\d+)", r"static \1 + dynamic \2"),
+        (r"動的内訳: 実行(\d+)件・未実行（危険のため）(\d+)件",
+         r"Dynamic breakdown: executed \1, skipped (dangerous) \2"),
+        (r"動的配点: 対象外（実行(\d+)件・未実行（危険のため）(\d+)件のため、主スコアは静的のみ）",
+         r"Dynamic scoring: not applicable (executed \1, skipped (dangerous) \2; main score is static-only)"),
+        (r"動的配点: (\d+/\d+)（実行(\d+)件×(\d+)点満点、未実行(\d+)件は分母対象外）",
+         r"Dynamic score: \1 (\2 executed x \3 points each, \4 skipped, excluded from denominator)"),
+        (r"動的配点: 対象外（実行(\d+)件、未実行(\d+)件は分母対象外のため、主スコアは静的のみ）",
+         r"Dynamic scoring: not applicable (\1 executed, \2 skipped and excluded from the denominator; main score is static-only)"),
+        (r"（実行(\d+)件×(\d+)点満点、未実行(\d+)件は分母対象外）",
+         r"(\1 executed x \2 points each, \3 skipped, excluded from denominator)"),
+        (r"(fail項目|warn項目): (\d+)件", r"\1: \2"),
+        (r"ツール (\d+)件", r"tools: \1"),
+    ]
+    for pattern, repl in patterns:
+        report = re.sub(pattern, repl, report)
+    # 長い文から置換し、短い語が長い文の置換を妨げないようにする
+    for ja, en in sorted(_EN_REPLACEMENTS, key=lambda kv: -len(kv[0])):
+        report = report.replace(ja, en)
+    report = report.replace("（", " (").replace("）", ")").replace("、", ", ")
+    return report
+
+
+HELP_TEXT_EN = """\
+mcp-audit-check - MCP server verification tool
+
+Pre-introduction acceptance checks and post-introduction record
+verification for MCP servers. Results are shown as a Markdown report
+and also saved to a file.
+
+Usage:
+  mcp-audit-check [options] -- <server launch command...>
+  mcp-audit-check [options] --url <URL>
+  mcp-audit-check --layers 3 --audit-log <audit log path>
+
+Layers (--layers, default: layer 1 only):
+  Layer 1  Static checks   Reads tool list, descriptions, declarations.
+                           Does not execute tools.
+  Layer 2  Dynamic checks  Actually calls tools to verify behavior
+                           (locally launched servers only).
+  Layer 3  Record checks   Verifies the audit-log hash chain
+                           (tamper detection).
+
+Options:
+  --layers <layers>   Layers to run. e.g. 1 / 1,2 / 1,2,3 / 3 (default: 1)
+  --url <URL>         Check a Streamable HTTP MCP server
+  --audit-log <path>  Audit log for layer 3 (JSON array or JSONL)
+  --out <path>        Report output path (default: report.md)
+  --rules <path>      Replace the rule dictionary (default: bundled)
+  --lang <ja|en>      Report language (default: ja)
+  --dynamic           Legacy form; adds layer 2 (same as --layers 1,2)
+  -h, --help          Show this help
+  -V, --version       Show version
+
+Examples:
+  # Static check of a local server (safe default)
+  mcp-audit-check --lang en -- uvx mcp-server-fetch
+
+  # Dynamic checks included, local server
+  mcp-audit-check --lang en --layers 1,2 -- python my_server.py
+
+  # Remote servers: static checks only (tools are not called)
+  mcp-audit-check --lang en --url https://<server-host>/mcp
+
+  # Record verification only
+  mcp-audit-check --lang en --layers 3 --audit-log audit.jsonl
+
+Safety principles (cannot be disabled):
+  - Dynamic checks run only against servers launched in your own
+    environment. For remote URLs, layer 2 is refused and only
+    static checks run.
+  - No credentials are entered. Servers requiring authentication
+    are recorded as such.
+  - Even locally, tool calls may reach external services behind
+    the server. Run only within a scope you understand.
+
+Verdicts:
+  PASS          Nothing found that should block adoption
+  WARN          Points to review before adopting
+  FAIL          Issues that should block adoption
+  INCONCLUSIVE  Could not connect; not checked (reason is recorded)
+
+Exit codes: 0=report generated (PASS/WARN/FAIL) / 1=record
+verification failed / 2=usage error / 3=inconclusive (connection failed)
+"""
+
 HELP_TEXT = """\
 mcp-audit-check ― MCPサーバー検証ツール
 
@@ -1754,6 +2170,7 @@ MCPサーバーを本番に入れる前の受入検査と、入れた後の証�
   --audit-log <パス>  第3層で検証する監査ログ（JSON配列またはJSONL）
   --out <パス>        レポートの保存先（既定: report.md）
   --rules <パス>      判定辞書を差し替えます（既定: 同梱辞書）
+  --lang <ja|en>      レポートの言語（既定: ja。enで英語レポート）
   --dynamic           旧形式。第2層を追加する意味です（--layers 1,2 と同じ）
   -h, --help          この使い方を表示します
   -V, --version       バージョンを表示します
@@ -1795,7 +2212,9 @@ async def _run_async(argv: list[str]) -> int:
     try:
         opts = _parse_argv(argv)
         if opts["help"]:
-            print(HELP_TEXT)
+            if opts.get("lang", "ja") not in ("ja", "en"):
+                raise ValueError("--lang には ja または en を指定してください（既定: ja）")
+            print(HELP_TEXT_EN if opts["lang"] == "en" else HELP_TEXT)
             return 0
         if opts["version"]:
             print(f"mcp-audit-check {__version__}")
@@ -1824,6 +2243,8 @@ async def _run_async(argv: list[str]) -> int:
 
     if layers == {3}:
         report = render_layer3_report(opts["audit_log"], layer3_results)
+        if opts["lang"] == "en":
+            report = translate_report_en(report)
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(report)
         print(report)
@@ -1869,6 +2290,8 @@ async def _run_async(argv: list[str]) -> int:
                            cmd=cmd, url=url, dynamic_results=dynamic_results,
                            layers=layers, guard_warnings=guard_warnings,
                            layer3_results=layer3_results, auth_result=auth_result)
+    if opts["lang"] == "en":
+        report = translate_report_en(report)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(report)
     print(report)

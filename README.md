@@ -2,6 +2,8 @@
 
 *MCP向け 監査・説明責任プロキシ*
 
+[English README](README.en.md)
+
 MCPサーバーを本番に入れる前の受入検査と、入れた後の証跡検証のための監査部品です。
 
 MCP（Model Context Protocol）は、AIが外部の道具（ファイル読み書き、git操作など）を使うための仕様で、道具の差し込み口の規格です。その道具の実体がMCPサーバーです。このツールは、MCPサーバーを導入する前に「説明や申告が正直か、危険な操作がないか」を検査し、導入後の監査記録が改ざんされていないかを検証します。
@@ -46,7 +48,7 @@ uv run mcp-audit-check --url https://<サーバーのホスト名>/mcp
 uv run mcp-audit-check --layers 3 --audit-log audit.jsonl
 ```
 
-結果は画面に表示され、Markdownレポートとして `report.md` にも保存されます（`--out` で変更可）。
+結果は画面に表示され、Markdownレポートとして `report.md` にも保存されます（`--out` で変更可）。レポートは既定で日本語です。`--lang en` を付けると英語レポートになります（日本語出力は従来どおり）。
 
 ### 安全原則（解除できません）
 

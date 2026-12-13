@@ -1,13 +1,26 @@
 """MCPサーバー静的チェック（第2週スプリント版：era検出＋リビジョン別チェック）。
 
 使い方:
-    python check_static.py [--dynamic] -- <サーバー起動コマンド...>
-    python check_static.py [--dynamic] --url <Streamable HTTPのURL>
+    python check_static.py [--layers 1|1,2|1,2,3] -- <サーバー起動コマンド...>
+    python check_static.py [--layers 1|1,2] --url <Streamable HTTPのURL>
+    python check_static.py --layers 3 --audit-log <監査ログ（JSON配列またはJSONL）>
 例:
-    python check_static.py -- python demo_server.py
-    python check_static.py --dynamic -- python dynamic_mismatch_server.py
+    python check_static.py -- python demo_server.py                 # 第1層のみ（既定）
+    python check_static.py --layers 1,2 -- python dynamic_mismatch_server.py
     python check_static.py --url http://127.0.0.1:8765/mcp
+    python check_static.py --layers 3 --audit-log ../samples/audit_events_with_chain_start.json
     python check_static.py -- python -m mcp_server_fetch
+
+実行レイヤー（--layers、既定は第1層のみ＝安全側）:
+    第1層 静的チェック（tools/list のみ。ツールを呼び出さない）
+    第2層 動的チェック（実際にツールを呼び出す。ローカル起動サーバーのみ）
+    第3層 記録検証（監査ログのハッシュチェーン検証。--audit-log 必須）
+安全原則（2026-12-13確定、解除オプションなし）:
+    動的チェックはローカル起動サーバーのみ。リモートURL（localhost /
+    127.0.0.1 / ::1 以外）では第2層を指定しても実行せず、警告を出して
+    静的チェック（tools/list）のみに落とす。閉じたリモートサービスに
+    対してツールを呼び出さないための固定ガード。
+    従来の --dynamic は互換として残し、--layers に 2 を追加する意味になる。
 
 やること:
     1. auto（server/discover→fallback）と legacy（initialize固定）の2回接続で
@@ -36,6 +49,9 @@
 2026-12-12夜：動的チェック（第2層、--dynamic）、Streamable HTTP対応（--url、
   認証は未対応）、レポート格上げ（rule_id/severity/evidence/fix と
   PASS/WARN/FAIL総合判定）を追加。配点構造と静的スコアは不変。
+2026-12-13：実行レイヤー選択（--layers、既定は第1層のみ）と
+  リモート安全ガード（リモートURLでは第2層を固定で拒否、解除不可）、
+  第3層の監査ログ検証（--layers 3 --audit-log）を追加。
 """
 
 import asyncio
@@ -855,10 +871,190 @@ def _render_result_line(r: dict) -> list[str]:
     return lines
 
 
+
+# ---------------------------------------------------------------------------
+# 実行レイヤー選択とリモート安全ガード（2026-12-13）
+#
+# 安全原則：動的チェック（第2層、実際にツールを呼び出す）は
+# ローカル起動サーバーのみ。閉じたリモートサービスには tools/list
+# （静的チェック）のみを行い、ツールを呼び出さない。
+# リモートURLで第2層が指定された場合は警告を出して静的のみに落とす。
+# このガードに解除オプションは付けない（安全原則として固定）。
+# localhost / 127.0.0.1 / ::1 はローカル起動とみなして第2層を許可する。
+# ---------------------------------------------------------------------------
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+VALID_LAYERS = (1, 2, 3)
+
+
+def parse_layers(value: str) -> set[int]:
+    """--layers の値（例 "1" / "1,2" / "1,2,3"）を実行レイヤー集合に変換する。"""
+    layers: set[int] = set()
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError(f"--layers の指定が不正です: {value!r}（例: --layers 1,2）")
+        try:
+            layer = int(part)
+        except ValueError:
+            raise ValueError(
+                f"--layers の指定が不正です: {value!r}（1=静的 / 2=動的 / 3=記録検証）"
+            ) from None
+        if layer not in VALID_LAYERS:
+            raise ValueError(
+                f"--layers に存在しないレイヤーがあります: {layer}（1=静的 / 2=動的 / 3=記録検証）"
+            )
+        layers.add(layer)
+    if not layers:
+        raise ValueError("--layers には 1 / 2 / 3 のいずれかを指定してください")
+    return layers
+
+
+def is_local_url(url: str) -> bool:
+    """localhost / 127.0.0.1 / ::1 への接続か（ローカル起動とみなす）。"""
+    host = (urlparse(url).hostname or "").lower()
+    return host in LOCAL_HOSTS
+
+
+def resolve_layers(requested: set[int], url: str | None = None,
+                   dynamic_flag: bool = False) -> tuple[set[int], list[str]]:
+    """指定レイヤーに --dynamic 互換とリモート安全ガードを適用する。
+
+    戻り値：(実際に実行するレイヤー集合, 警告リスト)。
+    リモートURLで第2層が指定された場合は、第2層を取り除いて警告を返す。
+    ガードの解除手段は用意しない。
+    """
+    effective = set(requested)
+    if dynamic_flag:
+        effective.add(2)
+    warnings: list[str] = []
+    if url and 2 in effective and not is_local_url(url):
+        effective.discard(2)
+        warnings.append(
+            "リモートURLのため第2層（動的チェック）は実行しません。"
+            "静的チェック（tools/list）のみを行います"
+            "（安全原則：動的チェックはローカル起動サーバーのみ、解除不可）"
+        )
+    return effective, warnings
+
+
+def load_audit_events(path: str) -> list[dict]:
+    """監査ログを読み込む。JSON配列とJSONL（1行1イベント）の両方に対応。"""
+    text = Path(path).read_text(encoding="utf-8")
+    stripped = text.strip()
+    if not stripped:
+        return []
+    if stripped.startswith("["):
+        data = json.loads(stripped)
+        if not isinstance(data, list):
+            raise ValueError("監査ログのJSONトップレベルは配列である必要があります")
+        return data
+    events = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"監査ログの{number}行目がJSONとして読めません") from exc
+    return events
+
+
+def run_layer3(audit_log: str) -> list[dict]:
+    """第3層：監査ログのハッシュチェーン検証（既存 verifier / recovery を使用）。"""
+    src_dir = Path(__file__).resolve().parent.parent / "src"
+    if str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+    try:
+        from mcp_audit_proxy.hashchain.recovery import recover_state
+        from mcp_audit_proxy.hashchain.verifier import (
+            HashChainVerificationError,
+            verify_hash_chain,
+        )
+    except ImportError as e:
+        return [{
+            "check": "記録検証（第3層）", "ok": False, "points": 0, "max": 0,
+            "detail": f"ハッシュチェーン検証モジュールを読み込めません（{e}）。"
+                      "リポジトリ直下の src/ がある状態で実行してください",
+            "rule_id": "CHAIN-IMPORT-001", "severity": "fail",
+            "evidence": str(e)[:200],
+            "fix": "spike/ と src/ が同じリポジトリ内にある配置で実行してください",
+        }]
+    try:
+        events = load_audit_events(audit_log)
+    except (OSError, ValueError) as e:
+        return [{
+            "check": "記録検証（第3層）", "ok": False, "points": 0, "max": 0,
+            "detail": f"監査ログを読み込めません（{type(e).__name__}: {e}）",
+            "rule_id": "CHAIN-LOAD-001", "severity": "fail",
+            "evidence": str(e)[:200],
+            "fix": "--audit-log にJSON配列またはJSONL形式の監査ログを指定してください",
+        }]
+    if not events:
+        return [{
+            "check": "記録検証（第3層）", "ok": False, "points": 0, "max": 0,
+            "detail": "監査ログが空です。検証対象のイベントがありません",
+            "rule_id": "CHAIN-EMPTY-001", "severity": "warn",
+            "evidence": f"audit_log={audit_log}",
+            "fix": "chain_start から始まる監査ログを指定してください",
+        }]
+    try:
+        verify_hash_chain(events)
+        state = recover_state(events)
+    except HashChainVerificationError as e:
+        return [{
+            "check": "記録検証（第3層）", "ok": False, "points": 0, "max": 0,
+            "detail": f"ハッシュチェーン検証に失敗しました（{e}）。"
+                      "記録の改ざん・削除・並び替えの可能性があります",
+            "rule_id": "CHAIN-VERIFY-001", "severity": "fail",
+            "evidence": str(e)[:200],
+            "fix": "監査ログの欠落・改変箇所を特定してください。壊れたログからは状態復元しません",
+        }]
+    chain_ids = sorted(state.known_chain_ids)
+    return [{
+        "check": "記録検証（第3層）", "ok": True, "points": 0, "max": 0,
+        "detail": f"ハッシュチェーン検証OK（{len(events)}イベント、"
+                  f"セグメント{len(chain_ids)}件: {', '.join(chain_ids)}、"
+                  f"末尾ハッシュ {state.prev_hash[:16]}…、"
+                  f"_system最終trace_seq={state.system_trace_seq}）",
+        "rule_id": "CHAIN-VERIFY-001", "severity": "info",
+        "evidence": f"events={len(events)} segments={len(chain_ids)}",
+        "fix": "",
+    }]
+
+
+def render_layer3_report(audit_log: str, results: list[dict]) -> str:
+    """第3層のみ実行した場合のレポート。"""
+    lines = ["# MCPサーバー検証レポート（第3層：記録検証）", ""]
+    lines.append(f"- 対象監査ログ: `{audit_log}`")
+    lines.append("- 実行レイヤー: 第3層（記録検証）のみ")
+    lines.append("")
+    lines.append("## 検証カバレッジ（監査3層）")
+    lines.append("")
+    lines.append("- 第1層「入れる前の審査」：未カバー（サーバー指定＋--layers 1 で実行できます）")
+    lines.append("- 第2層「入れた後の振る舞い」：未カバー（ローカル起動サーバー＋--layers 1,2 で実行できます）")
+    lines.append("- 第3層「記録の正しさ」：**今回カバー**（ハッシュチェーン検証＋状態復元可否）")
+    lines.append("")
+    lines.append("## 記録検証（第3層）")
+    lines.append("")
+    for r in results:
+        lines.extend(_render_result_line(r))
+    lines.append("")
+    lines.append(f"## 総合判定: {verdict_of(results)}")
+    lines.append("")
+    lines.append("> 総合判定の基準：ハッシュチェーン検証に失敗すれば FAIL、"
+                 "検証対象が空なら WARN、検証OKなら PASS。")
+    return "\n".join(lines)
+
+
 def render_report(target: str, transport_name: str, classification: str,
                   auto: ProbeResult, legacy: ProbeResult,
                   cmd: list[str] | None = None, url: str | None = None,
-                  dynamic_results: list[dict] | None = None) -> str:
+                  dynamic_results: list[dict] | None = None,
+                  layers: set[int] | None = None,
+                  guard_warnings: list[str] | None = None,
+                  layer3_results: list[dict] | None = None) -> str:
     main = auto if auto.ok else legacy
     lines = ["# MCPサーバー検証レポート", ""]
     lines.append(f"- 対象: `{target}`（{transport_name}）")
@@ -869,6 +1065,14 @@ def render_report(target: str, transport_name: str, classification: str,
     if main.server_info:
         lines.append(f"- サーバー情報: {main.server_info.get('name', '?')} {main.server_info.get('version', '')}".rstrip())
     lines.append(f"- ツール数: {len(main.tools)}")
+    if layers is not None:
+        layer_names = {1: "第1層（静的）", 2: "第2層（動的）", 3: "第3層（記録検証）"}
+        lines.append("- 実行レイヤー: " + "、".join(layer_names[n] for n in sorted(layers)))
+    if url and not is_local_url(url):
+        lines.append("- リモートのため静的チェックのみ（tools/list）。"
+                     "動的チェックはローカル起動サーバーのみ実行します（安全原則、解除不可）")
+    for warning in guard_warnings or []:
+        lines.append(f"- ⚠️ {warning}")
     lines.append(f"- 判定辞書: {DICTIONARY_SOURCE}")
     if DICTIONARY_WARNING:
         lines.append(f"- ⚠️ {DICTIONARY_WARNING}")
@@ -878,9 +1082,15 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append("- 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）")
     if dynamic_results is not None:
         lines.append("- 第2層「入れた後の振る舞い」：**今回カバー**（サンドボックス動的チェック。危険なツールは未実行として記録）")
+    elif url and not is_local_url(url):
+        lines.append("- 第2層「入れた後の振る舞い」：未カバー（リモートのため実行しません。"
+                     "ローカルに起動したサーバーに対して --layers 1,2 で実行できます）")
     else:
-        lines.append("- 第2層「入れた後の振る舞い」：未カバー（--dynamic で実行できます）")
-    lines.append("- 第3層「記録の正しさ」：未カバー（MCPAuditProxyのハッシュチェーン検証は別途実行）")
+        lines.append("- 第2層「入れた後の振る舞い」：未カバー（--layers 1,2 で実行できます）")
+    if layer3_results is not None:
+        lines.append("- 第3層「記録の正しさ」：**今回カバー**（監査ログのハッシュチェーン検証）")
+    else:
+        lines.append("- 第3層「記録の正しさ」：未カバー（--layers 3 --audit-log <path> で実行できます）")
     lines.append("")
     lines.append("## era判定の根拠")
     lines.append("")
@@ -892,6 +1102,12 @@ def render_report(target: str, transport_name: str, classification: str,
     lines.append("")
 
     if not main.ok:
+        if layer3_results is not None:
+            lines.append("## 記録検証（第3層・静的スコアに含めない）")
+            lines.append("")
+            for r in layer3_results:
+                lines.extend(_render_result_line(r))
+            lines.append("")
         lines.append("## 総合判定: FAIL（接続失敗のため判定不能）")
         lines.append("")
         for n in migration_notes(classification, main):
@@ -942,6 +1158,14 @@ def render_report(target: str, transport_name: str, classification: str,
             lines.extend(_render_result_line(r))
         lines.append("")
 
+    if layer3_results is not None:
+        all_results.extend(layer3_results)
+        lines.append("## 記録検証（第3層・静的スコアに含めない）")
+        lines.append("")
+        for r in layer3_results:
+            lines.extend(_render_result_line(r))
+        lines.append("")
+
     lines.append(f"## 総合判定: {verdict_of(all_results)}")
     lines.append("")
     lines.append(f"## 総合（主スコア）: {grade(server_score, server_max)}（{server_score}/{server_max}、交渉リビジョン {main.negotiated_version} 基準）")
@@ -959,19 +1183,95 @@ def render_report(target: str, transport_name: str, classification: str,
     return "\n".join(lines)
 
 
+def _parse_argv(argv: list[str]) -> dict:
+    """コマンドライン引数を解析する。不正な組み合わせは ValueError。"""
+    opts = {"out": "report.md", "rules": None, "dynamic": False,
+            "url": None, "layers": None, "audit_log": None, "cmd": None}
+    value_opts = {"--out": "out", "--rules": "rules", "--url": "url",
+                  "--layers": "layers", "--audit-log": "audit_log"}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            opts["cmd"] = argv[i + 1:]
+            break
+        if arg == "--dynamic":
+            opts["dynamic"] = True
+            i += 1
+            continue
+        if arg in value_opts:
+            if i + 1 >= len(argv):
+                raise ValueError(f"{arg} には値が必要です")
+            opts[value_opts[arg]] = argv[i + 1]
+            i += 2
+            continue
+        raise ValueError(
+            f"不明なオプションです: {arg}（サーバー起動コマンドは -- の後ろに書いてください）"
+        )
+    if opts["cmd"] is not None and not opts["cmd"]:
+        raise ValueError("-- の後ろにサーバー起動コマンドを指定してください")
+    return opts
+
+
+def _validate_combination(opts: dict, layers: set[int]) -> None:
+    """レイヤー指定と対象指定の組み合わせを検証する。"""
+    has_server = bool(opts["url"]) or bool(opts["cmd"])
+    if opts["url"] and opts["cmd"]:
+        raise ValueError("--url とサーバー起動コマンド（-- の後ろ）は同時に指定できません")
+    if 3 in layers and not opts["audit_log"]:
+        raise ValueError("第3層（記録検証）には --audit-log <監査ログのパス> が必要です")
+    if opts["audit_log"] and 3 not in layers:
+        raise ValueError("--audit-log を使う場合は --layers に 3 を含めてください（例: --layers 1,2,3）")
+    if layers == {3} and has_server:
+        raise ValueError(
+            "第3層のみの実行ではサーバー指定は不要です。"
+            "サーバーも検査する場合は --layers 1,2,3 のように第1層を含めてください"
+        )
+    if layers & {1, 2} and not has_server:
+        raise ValueError(
+            "第1層・第2層には対象サーバーが必要です"
+            "（-- <起動コマンド> または --url <URL>）"
+        )
+    if 2 in layers and 1 not in layers:
+        raise ValueError(
+            "第2層（動的）は第1層（静的）とセットで実行します（例: --layers 1,2）。"
+            "静的チェックで危険と判定したツールを呼び出さないためです"
+        )
+
+
 async def main() -> None:
-    argv = sys.argv[1:]
-    out_path = "report.md"
-    if "--out" in argv:
-        out_path = argv[argv.index("--out") + 1]
-    if "--rules" in argv:
-        load_dictionaries(argv[argv.index("--rules") + 1])
-    dynamic = "--dynamic" in argv
-    url = argv[argv.index("--url") + 1] if "--url" in argv else None
-    cmd = argv[argv.index("--") + 1:] if "--" in argv else None
-    if not url and not cmd:
-        print(__doc__)
-        sys.exit(1)
+    try:
+        opts = _parse_argv(sys.argv[1:])
+        requested = parse_layers(opts["layers"]) if opts["layers"] else {1}
+        if opts["dynamic"]:
+            requested = requested | {2}
+        _validate_combination(opts, requested)
+    except ValueError as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        print("使い方の詳細はファイル冒頭の docstring を参照してください", file=sys.stderr)
+        sys.exit(2)
+
+    if opts["rules"]:
+        load_dictionaries(opts["rules"])
+    out_path = opts["out"]
+    url = opts["url"]
+    cmd = opts["cmd"]
+
+    # リモート安全ガード：第2層はローカル起動サーバーのみ（解除不可）
+    layers, guard_warnings = resolve_layers(requested, url=url)
+    for warning in guard_warnings:
+        print(f"警告: {warning}", file=sys.stderr)
+
+    layer3_results = run_layer3(opts["audit_log"]) if 3 in layers else None
+
+    if layers == {3}:
+        report = render_layer3_report(opts["audit_log"], layer3_results)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(report)
+        print(report)
+        if verdict_of(layer3_results) == "FAIL":
+            sys.exit(1)
+        return
 
     if url:
         transport = HttpTransport(url)
@@ -985,11 +1285,22 @@ async def main() -> None:
     main_probe = auto if auto.ok else legacy
 
     dynamic_results = None
-    if dynamic and main_probe.ok:
-        dynamic_results = await run_dynamic(transport, main_probe.tools)
+    if 2 in layers:
+        if main_probe.ok:
+            dynamic_results = await run_dynamic(transport, main_probe.tools)
+        else:
+            dynamic_results = [{
+                "check": "動的チェック接続", "ok": False, "points": 0, "max": 0,
+                "detail": "接続失敗のため動的チェックは未実行です",
+                "rule_id": "DYN-CONN-001", "severity": "warn",
+                "evidence": main_probe.error or "connection failed",
+                "fix": "サーバーが単独で起動できるか確認してください",
+            }]
 
     report = render_report(target, transport.name, classification, auto, legacy,
-                           cmd=cmd, url=url, dynamic_results=dynamic_results)
+                           cmd=cmd, url=url, dynamic_results=dynamic_results,
+                           layers=layers, guard_warnings=guard_warnings,
+                           layer3_results=layer3_results)
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(report)
     print(report)

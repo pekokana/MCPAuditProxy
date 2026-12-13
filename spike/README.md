@@ -175,3 +175,50 @@ python check_static.py --dynamic --url http://127.0.0.1:8765/mcp --out reports/r
 | attack | C（300/455） | FAIL | 全ツール検知。動的では全ツール未実行（危険のため） |
 | dynamic_mismatch | A（455/455） | FAIL | 静的は満点でも readOnly申告違反を動的で検知 |
 | http（ローカル） | A（200/200） | PASS | dual-era、2026-07-28交渉。動的も実行可 |
+
+## 実行レイヤー選択とリモート安全ガード（2026-12-13追加）
+
+`--layers` で実行するレイヤーを選択できる。既定は第1層のみ（安全側）。
+
+| 指定 | 実行内容 |
+|---|---|
+| `--layers 1`（既定） | 第1層：静的チェック（tools/list のみ。ツールを呼び出さない） |
+| `--layers 1,2` | 第1層＋第2層：動的チェック（実際にツールを呼び出す） |
+| `--layers 3 --audit-log <path>` | 第3層：監査ログのハッシュチェーン検証（JSON配列／JSONL対応） |
+| `--layers 1,2,3 --audit-log <path>` | 全層（サーバー検査＋記録検証を1レポートに） |
+
+```bash
+python check_static.py -- python demo_server.py                    # 第1層のみ
+python check_static.py --layers 1,2 -- python dynamic_mismatch_server.py
+python check_static.py --layers 3 --audit-log ../samples/audit_events_with_chain_start.json
+```
+
+- 従来の `--dynamic` は互換として残し、`--layers` に 2 を追加する意味になる。
+  新規の利用では `--layers` を使うこと。
+- 第2層は第1層とセットでのみ実行できる（静的チェックで危険と判定した
+  ツールを呼び出さないため）。レイヤーと対象の組み合わせが不正な場合は
+  エラーで止まる（例：第3層に `--audit-log` が無い、第3層のみで
+  サーバー指定がある、`--url` と起動コマンドの同時指定）。
+- 第3層のみ実行時は、検証失敗で終了コード1を返す。
+
+### 安全原則：動的チェックはローカル起動のみ、リモートは静的のみ
+
+検証対象は原則ローカルに持ってきてサンドボックスで起動する。
+閉じたリモートサービスには tools/list（静的チェック）のみを行い、
+ツールを呼び出さない。
+
+- `--url` がリモート（localhost / 127.0.0.1 / ::1 以外）の場合、
+  `--layers 1,2` や `--dynamic` を指定しても第2層は実行せず、
+  警告を出して静的チェックのみに落とす。レポート冒頭にも
+  「リモートのため静的チェックのみ（tools/list）」と明記する。
+- このガードに解除オプションは付けない（安全原則として固定）。
+- localhost / 127.0.0.1 / ::1 への接続はローカル起動とみなして
+  第2層を許可する。
+
+実測（2026-12-13）：既存8対象のスコア・判定は不変
+（demo C 175/285 FAIL、legacy-only B 85/95 WARN、modern-only/fetch/time/git
+A PASS、benign A 445/455 WARN、attack C 300/455 FAIL）。
+ローカルHTTP（127.0.0.1）では第2層が許可され A（200/200）PASS、
+リモート想定URLでは第2層が拒否され警告が出ることを確認済み
+（`reports/report_remote_guard.md`）。第3層はサンプル監査ログで
+検証OK（6イベント・2セグメント）を確認済み（`reports/report_layer3.md`）。

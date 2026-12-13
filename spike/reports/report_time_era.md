@@ -1,17 +1,18 @@
 # MCPサーバー検証レポート
 
-- 対象: `/tmp/mcpwork/.venv/bin/python -m mcp_server_time`（stdio）
+- 対象: `/tmp/mcpvenv/bin/python -m mcp_server_time`（stdio）
 - era分類: **dual-era**
 - 交渉リビジョン（主スコアの基準）: 2026-07-28
 - サーバー情報: mcp-time 2026.12.5
 - ツール数: 3
+- 実行レイヤー: 第1層（静的）
 - 判定辞書: rules/dictionaries.json
 
 ## 検証カバレッジ（監査3層）
 
 - 第1層「入れる前の審査」：**今回カバー**（静的チェック＋リビジョン別チェック＋トランスポート固有チェック）
-- 第2層「入れた後の振る舞い」：未カバー（--dynamic で実行できます）
-- 第3層「記録の正しさ」：未カバー（MCPAuditProxyのハッシュチェーン検証は別途実行）
+- 第2層「入れた後の振る舞い」：未カバー（--layers 1,2 で実行できます）
+- 第3層「記録の正しさ」：未カバー（--layers 3 --audit-log <path> で実行できます）
 
 ## era判定の根拠
 
@@ -49,7 +50,7 @@
 - ✅ **server/discover** [STATIC-MODERN-001/info]: discover応答あり、supportedVersionsに2026-07-28
 - ✅ **tools/list キャッシュ情報** [STATIC-MODERN-002/info]: ttlMs=0, cacheScope=private
 - ✅ **resultType** [STATIC-MODERN-003/info]: resultType=complete
-- ✅ **起動コマンド** [STATIC-STDIO-001/info]: 直接起動（/tmp/mcpwork/.venv/bin/python）
+- ✅ **起動コマンド** [STATIC-STDIO-001/info]: 直接起動（/tmp/mcpvenv/bin/python）
 - ✅ **引数のシークレット** [STATIC-STDIO-002/info]: 引数にシークレットらしき文字列なし
 
 ## 総合判定: PASS

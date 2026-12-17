@@ -1,0 +1,9 @@
+server	result	report
+duckduckgo	OK	/home/mntuser/mcp-lab/reports/report_duckduckgo.md
+wikipedia	OK	/home/mntuser/mcp-lab/reports/report_wikipedia.md
+context7-stdio	OK	/home/mntuser/mcp-lab/reports/report_context7-stdio.md
+playwright	OK	/home/mntuser/mcp-lab/reports/report_playwright.md
+chrome-devtools	OK	/home/mntuser/mcp-lab/reports/report_chrome-devtools.md
+desktop-commander	OK	/home/mntuser/mcp-lab/reports/report_desktop-commander.md
+kubernetes	OK	/home/mntuser/mcp-lab/reports/report_kubernetes.md
+github-stdio	OK	/home/mntuser/mcp-lab/reports/report_github-stdio.md

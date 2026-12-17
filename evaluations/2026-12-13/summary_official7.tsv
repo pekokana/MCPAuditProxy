@@ -1,0 +1,8 @@
+server	result	report
+fetch	OK	/home/mntuser/mcp-lab/reports/report_fetch.md
+time	OK	/home/mntuser/mcp-lab/reports/report_time.md
+git	OK	/home/mntuser/mcp-lab/reports/report_git.md
+filesystem	OK	/home/mntuser/mcp-lab/reports/report_filesystem.md
+memory	OK	/home/mntuser/mcp-lab/reports/report_memory.md
+sequential-thinking	OK	/home/mntuser/mcp-lab/reports/report_sequential-thinking.md
+everything	OK	/home/mntuser/mcp-lab/reports/report_everything.md

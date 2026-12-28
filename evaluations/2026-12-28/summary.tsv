@@ -1,0 +1,6 @@
+server	declared_version	negotiated_revision	era	tool_count	score	judgment	inspected_at	tool_version	conditions
+DBHub	DBHub MCP Server 2.9.0	2025-11-25	legacy-only	2	A (180/180)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, demo DB, layer1 only, no credentials
+n8n-mcp	n8n-documentation-mcp 2.109.0	2025-11-25	legacy-only	7	A (605/605)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, telemetry disabled, documentation tools only, layer1 only
+Serena	Serena 2.1.0	2026-07-28	dual-era	3	A (285/285)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, context desktop-app, empty sandbox project (not activated), layer1 only
+codebase-memory-mcp	codebase-memory-mcp 0.13.0	2025-11-25	legacy-only	17	B (1280/1455)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, single binary installed with --skip-config, layer1 only
+MCP for Blender	MCP for Blender 1.30.0	2025-11-25	legacy-only	14	C (865/1200)	FAIL	2026-12-28	mcp-audit-check v0.2.0	stdio local via uvx, Blender not connected, layer1 only

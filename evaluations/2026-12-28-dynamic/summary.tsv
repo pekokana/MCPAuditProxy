@@ -1,0 +1,21 @@
+server	declared_version	negotiated_revision	era	tool_count	score	judgment	inspected_at	tool_version	conditions
+DBHub	DBHub MCP Server 2.9.0	2026-07-28	dual-era	2	A (230/230)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, demo DB, layers 1,2, no credentials, dynamic executed 1 skipped 1
+n8n-mcp	n8n-documentation-mcp 2.109.0	2025-11-25	legacy-only	7	A (815/815)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, telemetry disabled, documentation tools only, layers 1,2, dynamic executed 7 skipped 0
+Serena	Serena 2.1.0	2026-07-28	dual-era	3	A (345/345)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, context desktop-app, empty sandbox project (not activated), layers 1,2, dynamic executed 2 skipped 1
+sequential-thinking	sequential-thinking-server 1.0.0	2025-11-25	legacy-only	1	A (125/125)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 1 skipped 0
+time	mcp-time 2026.12.25	2026-07-28	dual-era	3	A (375/375)	PASS	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 3 skipped 0
+codebase-memory-mcp	codebase-memory-mcp 0.13.0	2025-11-25	legacy-only	17	A (1700/1875)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, single binary installed with --skip-config, layers 1,2, dynamic executed 14 skipped 3
+context7	Context7 4.9.20	2026-07-28	dual-era	2	B (160/200)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 0 skipped 2 (static score only)
+duckduckgo	ddg-search	2026-07-28	dual-era	3	B (265/345)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 2 skipped 1
+everything	mcp-servers/everything 1.0.0	2025-11-25	legacy-only	13	A (1495/1505)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 13 skipped 0
+fetch	mcp-fetch 2026.12.25	2026-07-28	dual-era	1	A (135/145)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 1 skipped 0
+filesystem	secure-filesystem-server 1.0.0	2025-11-25	legacy-only	14	A (1395/1530)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, sandbox directory only, layers 1,2, dynamic executed 11 skipped 3
+github-stdio	github-mcp-server 0.6.2	2024-11-05	legacy-only	26	B (2260/2610)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, no token, layers 1,2, dynamic executed 26 skipped 0
+memory	memory-server 1.0.0	2025-11-25	legacy-only	9	A (870/955)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 6 skipped 3
+playwright	Playwright 1.67.0-alpha-2026-12-17	2025-11-25	legacy-only	25	A (2330/2345)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 7 skipped 18
+wikipedia	Wikipedia 4.2.11	2026-07-28	dual-era	22	A (2320/2560)	WARN	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 22 skipped 0
+chrome-devtools	chrome_devtools 1.17.0	2025-11-25	legacy-only	38	A (4285/4320)	FAIL	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 36 skipped 2
+desktop-commander	desktop-commander 0.3.9	2025-11-25	legacy-only	25	B (2135/2525)	FAIL	2026-12-28	mcp-audit-check v0.2.0	stdio local, layers 1,2, dynamic executed 13 skipped 12
+kubernetes	kubernetes 4.2.5	2025-11-25	legacy-only	23	A (2110/2265)	FAIL	2026-12-28	mcp-audit-check v0.2.0	stdio local, kubectl not installed, no cluster connection, layers 1,2, dynamic executed 10 skipped 13
+MCP for Blender	MCP for Blender 1.30.0	2025-11-25	legacy-only	14	C (1125/1530)	FAIL	2026-12-28	mcp-audit-check v0.2.0	stdio local via uvx, Blender not connected, layers 1,2, dynamic executed 11 skipped 3
+git	(connection failed)	connection failed	unknown	0	-	判定不能	2026-12-28	mcp-audit-check v0.2.0	stdio local, sandbox repository not a valid Git repository, layers 1,2, dynamic not executed
